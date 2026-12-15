@@ -43,27 +43,10 @@ spec:
         operator: Equal
         value: infra
         effect: NoSchedule
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: rook-ceph-rgw-rook-ceph-rgw
-  namespace: rook-ceph
-  labels:
-    app: rook-ceph-rgw
-    rook_cluster: rook-ceph
-    rook_object_store: rook-ceph-rgw
-spec:
-  ports:
-    - name: http
-      port: 80
-      protocol: TCP
-      targetPort: 80
-  selector:
-    app: rook-ceph-rgw
-    rook_cluster: rook-ceph
-    rook_object_store: rook-ceph-rgw
-  type: ClusterIP
+# The rook-ceph-rgw-rook-ceph-rgw Service (port 80 -> RGW's 8080) is created
+# and owned by the Rook operator from the CephObjectStore above. Do not
+# define it here: a hand-written copy (with targetPort 80) fought the operator
+# and kept the app OutOfSync.
 ---
 apiVersion: storage.k8s.io/v1
 kind: StorageClass

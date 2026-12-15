@@ -2,9 +2,9 @@
 # Distribute Root CA Role
 # Installs the root CA certificate on all K8s nodes so CRI-O (and all
 # system tools) trust TLS certificates issued by the homelab CA chain.
-# Also configures CRI-O registry mirrors to route pulls through Dragonfly
-# P2P (127.0.0.1:4001) with Harbor proxy-cache path prefixes, falling
-# back to the original upstream registry when Dragonfly is down.
+# When ENABLE_DRAGONFLY=true, also configures CRI-O registry mirrors to route
+# pulls through Dragonfly P2P (127.0.0.1:4001) with Harbor proxy-cache path
+# prefixes, falling back to the original upstream registry when Dragonfly is down.
 # Sets up systemd-resolved to forward *.k8s.local queries to kube-dns
 # (CoreDNS), which rewrites them to the Cilium Ingress service.
 
@@ -27,6 +27,15 @@
       # Path prefixes encode the Harbor proxy-cache project so that
       # Dragonfly → Harbor → upstream works transparently.
       # Fallback order: Dragonfly (P2P) → upstream registry (direct).
+
+      # Harbor's own images must never be pulled through Harbor: when Harbor
+      # restarts (e.g. Recreate rollout), Dragonfly still answers but its
+      # back-to-source fetch from Harbor fails (502) and CRI-O does not fall
+      # back to upstream after a mirror served the manifest. The longest prefix
+      # wins, so this entry (no mirrors) pulls goharbor/* straight from Docker Hub.
+      [[registry]]
+      prefix = "docker.io/goharbor"
+      location = "docker.io/goharbor"
 
       [[registry]]
       prefix = "docker.io"
@@ -62,6 +71,16 @@
     dest: /etc/containers/registries.conf.d/harbor-mirror.conf
     mode: '0644'
   register: registry_mirror_config
+  when: lookup('env', 'ENABLE_DRAGONFLY') == 'true'
+
+# Without Dragonfly there is no dfdaemon on 127.0.0.1:4001 — don't leave every
+# pull trying a dead mirror first.
+- name: remove Dragonfly registry mirrors when Dragonfly is disabled
+  ansible.builtin.file:
+    path: /etc/containers/registries.conf.d/harbor-mirror.conf
+    state: absent
+  register: registry_mirror_removed
+  when: lookup('env', 'ENABLE_DRAGONFLY') != 'true'
 
 # Cap no-progress image pull time so a stalled mirror attempt is cancelled
 # before the helm post-install hook timeout expires.
@@ -83,7 +102,7 @@
   ansible.builtin.systemd_service:
     name: crio.service
     state: restarted
-  when: root_ca_installed.changed or registry_mirror_config.changed or pull_timeout_config.changed
+  when: root_ca_installed.changed or registry_mirror_config.changed or registry_mirror_removed.changed or pull_timeout_config.changed
 
 # --- Node DNS: forward *.k8s.local to kube-dns (CoreDNS) ---
 # CoreDNS rewrites *.k8s.local → cilium-ingress.kube-system.svc.cluster.local

@@ -48,21 +48,26 @@
       PROXMOX_HOST: "{{ proxmox_api_host }}"
       PROXMOX_USER: "{{ proxmox_api_user }}"
       PROXMOX_PASSWORD: "{{ proxmox_api_password }}"
-      PROXMOX_VERIFY_SSL: "{{ proxmox_verify_ssl | default('false') }}"
+      PROXMOX_VERIFY_SSL: "{{ 'true' if lookup('env', 'PROXMOX_CA_CERT') else 'false' }}"
+      PROXMOX_CA_CERT: "{{ lookup('env', 'PROXMOX_CA_CERT') }}"
       PROXMOX_NODE: "{{ proxmox_node }}"
       # VM disk storage (defaults to local-lvm from proxmox_cluster map)
       PROXMOX_STORAGE: "{{ proxmox_storage }}"
       VM_NAME: "{{ inventory_hostname }}"
       VM_MEMORY: "{{ vm_provision.memory_mb }}"
       VM_CORES: "{{ vm_provision.cpu }}"
-      VM_NET_BRIDGE: "{{ vm_provision.vm_net_bridge | default('vmbr0') }}"
-      VM_NET_MODEL: "{{ vm_provision.vm_net_model | default('virtio') }}"
+      # Per-host inventory override, else the .env value (validated in preflight)
+      VM_NET_BRIDGE: "{{ vm_provision.vm_net_bridge | default(lookup('env', 'VM_NET_BRIDGE'), true) }}"
+      VM_NET_MODEL: "{{ vm_provision.vm_net_model | default(lookup('env', 'VM_NET_MODEL'), true) }}"
       VM_DISK_SIZE: "{{ vm_provision.disk_gb }}"
       VM_ISO_IMAGE: "ubuntu-{{ ubuntu_release_version }}-live-server-amd64-autoinstall.iso"
+      # The autoinstall ISO is checked/uploaded to PROXMOX_LOCAL_STORAGE (handle_iso.yaml)
+      ISO_STORAGE: "{{ proxmox_local_storage }}"
       VM_IP_ADDRESS: "{{ ansible_host }}"
       VM_GATEWAY: "{{ vm_gateway }}"
       VM_NAMESERVER: "{{ vm_nameserver | default('1.1.1.1') }}"
-      GPU_PCI_ADDRESS: "{{ lookup('env', 'GPU_PCI_ADDRESS') if labels.compute is defined and labels.compute == 'cuda' else '' }}"
+      # GPU passthrough only when ENABLE_CUDA=true and the host is labelled compute: cuda
+      GPU_PCI_ADDRESS: "{{ lookup('env', 'GPU_PCI_ADDRESS') if (lookup('env', 'ENABLE_CUDA') == 'true' and labels.compute | default('') == 'cuda') else '' }}"
       # Secondary disks for node VMs (Rook-Ceph storage, etc.)
       # Only passed for infra-role k8s-nodes (Rook OSD targets)
       # Uses per-cluster cached spec from localhost (set in setup_localhost play before this)
@@ -74,7 +79,7 @@
 
   - name: set vm_id fact
     set_fact:
-      vm_id: "{{ (create_vm_result.stdout | regex_findall('[Starting|Existing] VM\\s+(\\d+)') | first) | default('') }}"
+      vm_id: "{{ (create_vm_result.stdout | regex_findall('(?:Starting|Existing) VM\\s+(\\d+)') | first) | default('') }}"
     when: create_vm_result.rc == 0
 
   - name: Poll for IP assignment with autoinstall retry
@@ -88,7 +93,8 @@
           PROXMOX_HOST: "{{ proxmox_api_host }}"
           PROXMOX_USER: "{{ proxmox_api_user }}"
           PROXMOX_PASSWORD: "{{ proxmox_api_password }}"
-          PROXMOX_VERIFY_SSL: "{{ proxmox_verify_ssl | default('false') }}"
+          PROXMOX_VERIFY_SSL: "{{ 'true' if lookup('env', 'PROXMOX_CA_CERT') else 'false' }}"
+          PROXMOX_CA_CERT: "{{ lookup('env', 'PROXMOX_CA_CERT') }}"
           PROXMOX_NODE: "{{ proxmox_node }}"
           VM_ID: "{{ vm_id }}"
           POLL_TIMEOUT: "1200"
@@ -97,9 +103,20 @@
         changed_when: poll_for_ip_result.rc != 0  # Only changed when IP not found
 
     rescue:
-      # IP poll timed out — the autoinstall likely failed or the VM did not
-      # get a DHCP lease.  Re-trigger the autoinstall by booting from the ISO
-      # again and then re-poll for the IP after installation completes.
+      # Never reinstall a VM that existed before this run: the autoinstall ISO
+      # wipes /dev/sda unattended. A pre-existing VM that does not report an IP
+      # (powered off, guest agent down) needs a human, not a reinstall.
+      - name: "Fail instead of reinstalling pre-existing VM {{ inventory_hostname }}"
+        ansible.builtin.fail:
+          msg: >-
+            VM {{ inventory_hostname }} (vmid {{ vm_id }}) already existed but reported no IP
+            within the poll timeout. Check that it is running and that qemu-guest-agent is up.
+            Not reinstalling it automatically because that would wipe its disk.
+        when: "'Starting VM' not in create_vm_result.stdout"
+
+      # IP poll timed out on a VM created in this run — the autoinstall likely
+      # failed or the VM did not get a DHCP lease. Re-trigger the autoinstall
+      # by booting from the ISO again, then re-poll for the IP.
       - name: "Autoinstall retry: reboot {{ inventory_hostname }} from ISO"
         ansible.builtin.script: reinstall_vm.py
         args:
@@ -109,7 +126,8 @@
           PROXMOX_HOST: "{{ proxmox_api_host }}"
           PROXMOX_USER: "{{ proxmox_api_user }}"
           PROXMOX_PASSWORD: "{{ proxmox_api_password }}"
-          PROXMOX_VERIFY_SSL: "{{ proxmox_verify_ssl | default('false') }}"
+          PROXMOX_VERIFY_SSL: "{{ 'true' if lookup('env', 'PROXMOX_CA_CERT') else 'false' }}"
+          PROXMOX_CA_CERT: "{{ lookup('env', 'PROXMOX_CA_CERT') }}"
           PROXMOX_NODE: "{{ proxmox_node }}"
           VM_ID: "{{ vm_id }}"
         delegate_to: localhost
@@ -123,7 +141,8 @@
           PROXMOX_HOST: "{{ proxmox_api_host }}"
           PROXMOX_USER: "{{ proxmox_api_user }}"
           PROXMOX_PASSWORD: "{{ proxmox_api_password }}"
-          PROXMOX_VERIFY_SSL: "{{ proxmox_verify_ssl | default('false') }}"
+          PROXMOX_VERIFY_SSL: "{{ 'true' if lookup('env', 'PROXMOX_CA_CERT') else 'false' }}"
+          PROXMOX_CA_CERT: "{{ lookup('env', 'PROXMOX_CA_CERT') }}"
           PROXMOX_NODE: "{{ proxmox_node }}"
           VM_ID: "{{ vm_id }}"
           POLL_TIMEOUT: "1200"
@@ -172,8 +191,9 @@
       register: configure_host_net_result
       when: ansible_host != hostvars[inventory_hostname].vm_provision.ip
 
+    # Idempotent: always run so an interrupted earlier run cannot leave the
+    # ubuntu/ubuntu bootstrap account or password SSH behind.
     - name: cleanup temp configs
       include_tasks: cleanup_temp_configs.yaml
-      when: not (configure_host_os_result is skipped or configure_host_net_result is skipped)
 
     become: true

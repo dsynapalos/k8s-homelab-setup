@@ -1,11 +1,59 @@
+# Apply the ArgoCD app-of-apps hierarchy (skipped when Sveltos orchestrates).
+#
+#   cluster-apps (this role, kustomize source: cluster-apps/kustomization.yaml)
+#     ├─ cluster-infra    (wave 1) → directory cluster-apps/infra
+#     └─ cluster-platform (wave 4) → directory cluster-apps/platform
+#
+# Feature-flagged child apps are excluded from the tier directories via
+# kustomize patches on cluster-apps, so ArgoCD never creates them and
+# sync-wave ordering is preserved.
+
 - name: Set target revision
   ansible.builtin.set_fact:
-    argocd_target_revision: "{{ lookup('env', 'ARGOCD_TARGET_REVISION') | default('main', true) }}"
+    argocd_target_revision: "{{ lookup('env', 'ARGOCD_TARGET_REVISION') }}"
+
+- name: Require ARGOCD_TARGET_REVISION
+  ansible.builtin.assert:
+    that: argocd_target_revision | length > 0
+    fail_msg: "ARGOCD_TARGET_REVISION is not set in .env (normally: main)"
+    quiet: true
+
+- name: Compute Application CRs excluded by feature flags
+  ansible.builtin.set_fact:
+    tier_excludes:
+      cluster-infra: "{{ ['dragonfly.yaml'] if lookup('env', 'ENABLE_DRAGONFLY') != 'true' else [] }}"
+      cluster-platform: "{{ ['dcgm-exporter.yaml'] if lookup('env', 'ENABLE_CUDA') != 'true' else [] }}"
+
+# ArgoCD directory sources take one glob: "a.yaml" or "{a.yaml,b.yaml}".
+- name: Build tier exclude globs
+  ansible.builtin.set_fact:
+    tier_exclude_globs: >-
+      {%- set globs = {} -%}
+      {%- for tier, files in tier_excludes.items() if files | length > 0 -%}
+        {%- set _ = globs.update({tier: (files | first) if files | length == 1 else '{' + files | join(',') + '}'}) -%}
+      {%- endfor -%}
+      {{ globs }}
+
+- name: Build cluster-apps kustomize patches
+  ansible.builtin.set_fact:
+    cluster_apps_patches: >-
+      {%- set patches = [] -%}
+      {%- for tier, glob in tier_exclude_globs.items() -%}
+        {%- set _ = patches.append({
+              'target': {'group': 'argoproj.io', 'kind': 'Application', 'name': tier},
+              'patch': [{'op': 'add', 'path': '/spec/source/directory', 'value': {'exclude': glob}}] | to_json
+            }) -%}
+      {%- endfor -%}
+      {{ patches }}
 
 - name: Upload argocd app-of-apps manifest
   kubernetes.core.k8s:
     state: present
-    definition: "{{ lookup('file', item) | regex_replace('targetRevision: main', 'targetRevision: ' + argocd_target_revision) | from_yaml }}"
+    definition: >-
+      {{ lookup('file', item) | from_yaml
+         | combine({'spec': {'source': {
+             'targetRevision': argocd_target_revision,
+             'kustomize': {'patches': cluster_apps_patches}}}}, recursive=true) }}
     server_side_apply:
       field_manager: ansible
       force_conflicts: true
@@ -15,6 +63,9 @@
   loop: "{{ lookup('fileglob', role_path + '/files/*_manifest.yaml', wantlist=True) | list }}"
   when: lookup('env', 'ENABLE_SVELTOS') != 'true'
 
+# Branch testing: child Application CRs are read from git with
+# targetRevision: main, so apply them directly with the overridden revision
+# (the tier Applications ignore targetRevision diffs).
 - name: Override targetRevision on Application CRs
   when:
     - lookup('env', 'ENABLE_SVELTOS') != 'true'
@@ -34,23 +85,23 @@
         patterns: "*.yaml"
       register: platform_cr_files
 
-    - name: Collect tier Application CR files
-      ansible.builtin.set_fact:
-        tier_cr_files:
-          - "{{ playbook_dir }}/argocd_applications/cluster-apps/infra.yaml"
-          - "{{ playbook_dir }}/argocd_applications/cluster-apps/platform.yaml"
-
     - name: Apply tier CRs with overridden targetRevision
       kubernetes.core.k8s:
         state: present
-        definition: "{{ lookup('file', item) | regex_replace('targetRevision: main', 'targetRevision: ' + argocd_target_revision) | from_yaml }}"
+        definition: >-
+          {%- set cr = lookup('file', playbook_dir + '/argocd_applications/cluster-apps/' + item) | from_yaml -%}
+          {%- set source = {'targetRevision': argocd_target_revision} -%}
+          {%- if cr.metadata.name in tier_exclude_globs -%}
+            {%- set _ = source.update({'directory': {'exclude': tier_exclude_globs[cr.metadata.name]}}) -%}
+          {%- endif -%}
+          {{ cr | combine({'spec': {'source': source}}, recursive=true) }}
         server_side_apply:
           field_manager: ansible
           force_conflicts: true
         kubeconfig: /etc/kubernetes/new_cluster_admin.conf
-      loop: "{{ tier_cr_files }}"
-      loop_control:
-        label: "{{ item | basename }}"
+      loop:
+        - infra.yaml
+        - platform.yaml
 
     - name: Apply individual Application CRs with overridden targetRevision
       kubernetes.core.k8s:
@@ -60,6 +111,8 @@
           field_manager: ansible
           force_conflicts: true
         kubeconfig: /etc/kubernetes/new_cluster_admin.conf
-      loop: "{{ infra_cr_files.files + platform_cr_files.files }}"
+      loop: >-
+        {{ (infra_cr_files.files | rejectattr('path', 'search', '/(' + (tier_excludes['cluster-infra'] | map('regex_escape') | join('|') or '^$') + ')$'))
+           + (platform_cr_files.files | rejectattr('path', 'search', '/(' + (tier_excludes['cluster-platform'] | map('regex_escape') | join('|') or '^$') + ')$')) }}
       loop_control:
         label: "{{ item.path | basename }}"

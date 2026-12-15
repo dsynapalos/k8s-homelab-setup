@@ -26,7 +26,7 @@ docs/
 │   ├── architecture.md              ← Project structure, entry points, role map
 │   ├── configuration.md             ← .env reference, feature flags
 │   ├── networking.md                ← Cilium CNI, Istio Ambient, ingress
-│   ├── storage.md                   ← CephFS CSI & Rook-Ceph options
+│   ├── storage.md                   ← Rook-Ceph (required) & optional external CephFS CSI
 │   ├── gpu-support.md               ← NVIDIA PCI passthrough & drivers
 │   ├── security.md                  ← Vulnerability scanning, CVE reporting, image signing
 │   └── troubleshooting.md           ← Cross-cutting debug guide (links to app docs)
@@ -57,7 +57,8 @@ docs/
     ├── security/
         ├── cert-manager.md          ← TLS certificate automation, CA chain, ingress integration
         ├── trust-manager.md         ← CA trust bundle distribution across namespaces
-        └── keycloak.md              ← Identity & access management, OIDC/SSO provider
+        ├── keycloak.md              ← Identity & access management, OIDC/SSO provider
+        └── argocd-oidc.md           ← ArgoCD SSO via Keycloak (argocd-cm/rbac-cm, client secret wiring)
     └── infrastructure/
         ├── dragonfly.md            ← P2P image distribution, CRI-O proxy, Harbor preheat
         └── harbor.md               ← Container registry, proxy cache, OIDC, image management
@@ -74,7 +75,7 @@ The folder layout under `docs/applications/` matches the manifest directory `arg
 | `argocd_applications/storage/cloudnative-pg/` | `docs/applications/storage/cloudnative-pg.md` |
 | `argocd_applications/storage/rook-cluster/` | `docs/applications/storage/rook-cluster.md` |
 | `argocd_applications/security/cert-manager/` | `docs/applications/security/cert-manager.md` |
-| `argocd_applications/security/argocd-oidc/` | `docs/applications/security/keycloak.md` (OIDC Client Integration section) |
+| `argocd_applications/security/argocd-oidc/` | `docs/applications/security/argocd-oidc.md` |
 | `argocd_applications/security/keycloak/` | `docs/applications/security/keycloak.md` |
 | `argocd_applications/security/trust-manager/` | `docs/applications/security/trust-manager.md` |
 | `argocd_applications/infrastructure/harbor/` | `docs/applications/infrastructure/harbor.md` |
@@ -138,9 +139,9 @@ Platform-level concerns that exist regardless of which applications are deployed
 | Document | Purpose |
 |---|---|
 | [architecture.md](infrastructure/architecture.md) | High-level project map — entry points, Ansible roles, execution phases, node role isolation (taints/tolerations), data flow between components. |
-| [configuration.md](infrastructure/configuration.md) | Reference for every `.env` variable. Organized by feature flag (`ENABLE_*`) with defaults and required values. Includes node role isolation (taint/toleration strategy). |
+| [configuration.md](infrastructure/configuration.md) | Reference for every `.env` variable. Preflight validation (`validate_env`), then variables organized by feature flag (`ENABLE_*`) with required values. Includes node role isolation (taint/toleration strategy). |
 | [networking.md](infrastructure/networking.md) | Cilium CNI (eBPF, WireGuard, L2 announcements, Gateway API), Istio Ambient (ztunnel, HBONE, mTLS), ingress routing. |
-| [storage.md](infrastructure/storage.md) | Two storage paths: external CephFS CSI driver and in-cluster Rook-Ceph. Comparison, configuration, infra-node-only storage isolation, kernel module setup. |
+| [storage.md](infrastructure/storage.md) | Two storage layers: in-cluster Rook-Ceph (required) and the optional external CephFS CSI driver. Secondary-disk discovery by LVM VG membership. Comparison, configuration, infra-node-only storage isolation, kernel module setup. |
 | [gpu-support.md](infrastructure/gpu-support.md) | NVIDIA PCI passthrough from Proxmox, LTS driver selection logic, CRI-O runtime handler, RuntimeClass, device plugin. |
 | [security.md](infrastructure/security.md) | Vulnerability scanning (Trivy), signature verification (Cosign), CVE reporting CronJob (weekly CSV to Matrix), real-time webhook notifications. |
 | [troubleshooting.md](infrastructure/troubleshooting.md) | Cross-cutting debug guide. Owns General Debugging, VM Provisioning, Kubernetes Cluster, and ArgoCD sections. Links to per-app troubleshooting sections for everything else. |
@@ -181,7 +182,7 @@ One doc per deployed application. Each follows the same internal structure (see 
 | Document | Purpose |
 |---|---|
 | [cloudnative-pg.md](applications/storage/cloudnative-pg.md) | CloudNativePG operator. Kubernetes-native PostgreSQL management — HA, backups, cert-manager TLS, metrics, Rook integration. |
-| [rook-operator.md](applications/storage/rook-operator.md) | Rook operator deployment. CRDs, RBAC, CSI drivers, discovery daemon, operator ConfigMap patches. |
+| [rook-operator.md](applications/storage/rook-operator.md) | Rook operator deployment. CRDs, RBAC, CSI drivers, operator ConfigMap patches (discovery daemon disabled). |
 | [rook-cluster.md](applications/storage/rook-cluster.md) | CephCluster CR definition. MON/MGR/OSD/MDS/RGW components, block/filesystem/object pools, StorageClasses, health status. |
 
 #### Security (`applications/security/`)
@@ -190,7 +191,8 @@ One doc per deployed application. Each follows the same internal structure (see 
 |---|---|
 | [cert-manager.md](applications/security/cert-manager.md) | TLS certificate automation. Self-signed CA chain, ingress-shim integration, ArgoCD TLS termination, Istio mTLS boundary. |
 | [trust-manager.md](applications/security/trust-manager.md) | CA trust bundle distribution. Propagates homelab CA certificate to all namespaces via Bundle CRs, enabling proper TLS verification for OIDC backchannel calls. |
-| [keycloak.md](applications/security/keycloak.md) | Identity & access management. OIDC/OAuth 2.0 provider, SSO for cluster services, CloudNativePG-managed PostgreSQL, three-tier role model (cluster-admins/users/reviewers), configMapGenerator-based realm import. |
+| [keycloak.md](applications/security/keycloak.md) | Identity & access management. OIDC/OAuth 2.0 provider, SSO for cluster services, CloudNativePG-managed PostgreSQL, three-tier role model (cluster-admins/users/reviewers), configMapGenerator-based realm import with Ansible-generated admin and OIDC client secrets. |
+| [argocd-oidc.md](applications/security/argocd-oidc.md) | ArgoCD SSO via Keycloak. Patches `argocd-cm` (OIDC config, `$argocd-oidc-keycloak:clientSecret`), `argocd-rbac-cm` (realm role → ArgoCD role) and mounts the homelab CA into `argocd-server`. |
 
 #### Infrastructure (`applications/infrastructure/`)
 

@@ -12,9 +12,11 @@ Kubernetes metrics (from kubelet/cAdvisor) tell you about containers, but not ab
 
 **Deployment**: DaemonSet (`prom/node-exporter`) that runs on every node in the cluster.
 
-> **Note**: Unlike most other applications in this stack, Node Exporter has no `kustomization.yaml` — the ArgoCD Application deploys it as raw YAML resources (directory type, not Kustomize).
+**Manifests**: `kustomization.yaml` (namespace `monitoring`) with `daemonset.yaml` and `service.yaml`.
 
-**Host access**: Mounts `/sys` and `/` from the host (read-only) to collect OS metrics:
+**Host namespaces**: `hostNetwork: true` and `hostPID: true` (with `dnsPolicy: ClusterFirstWithHostNet`). `/proc/net` is per network namespace, so in a pod network namespace `node_network_*` would only describe the pod's veth; in the host namespaces it describes the node's real NICs and processes. The container listens on host port 9100, which `setup_os` opens in ufw on every node.
+
+**Host access**: Mounts `/sys` and `/` from the host (read-only) to collect OS metrics (`--path.sysfs=/host/sys`, `--path.rootfs=/host/root`, `--path.udev.data=/host/root/run/udev/data`):
 ```yaml
 volumes:
   - hostPath: /sys   → /host/sys
@@ -66,7 +68,11 @@ kubectl port-forward -n monitoring svc/prometheus 9090:9090
 # Then check Status → Targets for node-exporter
 ```
 
-**Pod not running on a node**: Check DaemonSet tolerations. Node Exporter should run on all nodes including the control plane.
+**Pod not running on a node**: Check DaemonSet tolerations. Node Exporter should run on all nodes including the control plane. Because it uses `hostPort: 9100`, a pod stays Pending if something else on the node already binds port 9100.
+
+**Target down / scrape timeout**: The scrape goes to `<node-ip>:9100`. Check the node firewall allows it: `ssh <node> sudo ufw status | grep 9100` (added by `setup_os`; re-run `setup-clusters.py` on nodes provisioned before this rule existed).
+
+**`node_network_*` only shows `eth0`/veth**: the pod is not using the host network namespace — verify `kubectl get ds node-exporter -n monitoring -o jsonpath='{.spec.template.spec.hostNetwork}'` prints `true`.
 
 **Filesystem metrics showing internal mounts**: Docker and kubelet paths are excluded via `--collector.filesystem.ignored-mount-points`. If you see unexpected mounts, add them to the ignore pattern.
 

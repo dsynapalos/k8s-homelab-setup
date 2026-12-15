@@ -1,0 +1,9 @@
+# Rendered by the top-level `cluster-apps` Application (see
+# roles/bootstrap_applications). Ansible adds kustomize patches to that
+# Application to exclude feature-flagged child apps (e.g. dragonfly.yaml when
+# ENABLE_DRAGONFLY != true) from the tier directories.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - infra.yaml
+  - platform.yaml

@@ -27,17 +27,20 @@ spec:
         - |
           set -e
           apk add --no-cache curl jq
+          # Verify Harbor's TLS against the homelab CA bundle (trust-manager,
+          # includes the public roots) instead of curl -k.
+          export CURL_CA_BUNDLE=/etc/ssl/certs/homelab/ca-certificates.crt
 
           HARBOR_API="https://harbor.k8s.local/api/v2.0"
           AUTH="admin:$HARBOR_ADMIN_PASSWORD"
 
           # ── Wait for Harbor API ────────────────────────────────────────
           echo "Waiting for Harbor API..."
-          until curl -sk -u "$AUTH" "$HARBOR_API/systeminfo" | jq -e '.harbor_version' > /dev/null 2>&1; do
+          until curl -s -u "$AUTH" "$HARBOR_API/systeminfo" | jq -e '.harbor_version' > /dev/null 2>&1; do
             echo "  Harbor not ready, retrying in 10s..."
             sleep 10
           done
-          echo "Harbor API is up: $(curl -sk -u "$AUTH" "$HARBOR_API/systeminfo" | jq -r '.harbor_version')"
+          echo "Harbor API is up: $(curl -s -u "$AUTH" "$HARBOR_API/systeminfo" | jq -r '.harbor_version')"
 
           # ── Helper: create registry endpoint + proxy cache project ─────
           create_proxy_cache() {
@@ -47,7 +50,7 @@ spec:
             local DESCRIPTION="$4"
 
             # Check if project already exists
-            if curl -sk -u "$AUTH" "$HARBOR_API/projects?name=$NAME" | jq -e '.[0].project_id' > /dev/null 2>&1; then
+            if curl -s -u "$AUTH" "$HARBOR_API/projects?name=$NAME" | jq -e '.[0].project_id' > /dev/null 2>&1; then
               echo "Project '$NAME' already exists, skipping."
               return 0
             fi
@@ -60,7 +63,7 @@ spec:
               --arg type "$REG_TYPE" \
               '{name: $name, type: $type, url: $url, insecure: false}')
 
-            local REG_RESULT=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+            local REG_RESULT=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
               -X POST "$HARBOR_API/registries" \
               -H "Content-Type: application/json" \
               -d "$REGISTRY_PAYLOAD")
@@ -72,7 +75,7 @@ spec:
             fi
 
             # Get registry ID
-            local REGISTRY_ID=$(curl -sk -u "$AUTH" "$HARBOR_API/registries?name=$NAME-upstream" | jq -r '.[0].id')
+            local REGISTRY_ID=$(curl -s -u "$AUTH" "$HARBOR_API/registries?name=$NAME-upstream" | jq -r '.[0].id')
             if [ "$REGISTRY_ID" = "null" ] || [ -z "$REGISTRY_ID" ]; then
               echo "  ERROR: Could not find registry endpoint ID for $NAME-upstream"
               return 1
@@ -85,7 +88,7 @@ spec:
               --argjson reg_id "$REGISTRY_ID" \
               '{project_name: $name, metadata: {public: "true"}, registry_id: $reg_id}')
 
-            local PROJ_RESULT=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+            local PROJ_RESULT=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
               -X POST "$HARBOR_API/projects" \
               -H "Content-Type: application/json" \
               -d "$PROJECT_PAYLOAD")
@@ -100,7 +103,7 @@ spec:
 
             # Enable Trivy auto-scan on push
             echo "  Enabling auto-scan on push for '$NAME'..."
-            curl -sk -u "$AUTH" \
+            curl -s -u "$AUTH" \
               -X PUT "$HARBOR_API/projects/$NAME/metadatas/auto_scan" \
               -H "Content-Type: application/json" \
               -d '{"auto_scan": "true"}'
@@ -120,7 +123,7 @@ spec:
             local TARGET_URL="http://matrix-bridge.monitoring.svc.cluster.local:3001"
 
             # Check if webhook already exists
-            local EXISTING=$(curl -sk -u "$AUTH" \
+            local EXISTING=$(curl -s -u "$AUTH" \
               "$HARBOR_API/projects/$PROJECT_NAME/webhook/policies" | \
               jq -r --arg name "$WEBHOOK_NAME" '.[] | select(.name == $name) | .id')
 
@@ -140,7 +143,7 @@ spec:
                 event_types: ["SCANNING_COMPLETED"]
               }')
 
-            local RESULT=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+            local RESULT=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
               -X POST "$HARBOR_API/projects/$PROJECT_NAME/webhook/policies" \
               -H "Content-Type: application/json" \
               -d "$WEBHOOK_PAYLOAD")
@@ -167,14 +170,14 @@ spec:
           # ── Configure daily vulnerability scan-all schedule ────────────
           echo "Configuring daily scan-all schedule (03:00 UTC)..."
           SCAN_PAYLOAD='{"schedule":{"type":"Custom","cron":"0 0 3 * * *"}}'
-          SCAN_HTTP=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+          SCAN_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
             -X POST "$HARBOR_API/system/scanAll/schedule" \
             -H "Content-Type: application/json" \
             -d "$SCAN_PAYLOAD")
           if [ "$SCAN_HTTP" = "201" ]; then
             echo "  Created."
           elif [ "$SCAN_HTTP" = "409" ] || [ "$SCAN_HTTP" = "200" ]; then
-            curl -sk -o /dev/null -u "$AUTH" \
+            curl -s -o /dev/null -u "$AUTH" \
               -X PUT "$HARBOR_API/system/scanAll/schedule" \
               -H "Content-Type: application/json" \
               -d "$SCAN_PAYLOAD"
@@ -186,14 +189,14 @@ spec:
           # ── Configure weekly garbage collection (Sunday 02:00 UTC) ─────
           echo "Configuring weekly GC schedule..."
           GC_PAYLOAD='{"parameters":{"delete_untagged":true,"dry_run":false,"workers":1},"schedule":{"type":"Custom","cron":"0 0 2 * * 0"}}'
-          GC_HTTP=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+          GC_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
             -X POST "$HARBOR_API/system/gc/schedule" \
             -H "Content-Type: application/json" \
             -d "$GC_PAYLOAD")
           if [ "$GC_HTTP" = "201" ]; then
             echo "  Created."
           elif [ "$GC_HTTP" = "409" ] || [ "$GC_HTTP" = "200" ]; then
-            curl -sk -o /dev/null -u "$AUTH" \
+            curl -s -o /dev/null -u "$AUTH" \
               -X PUT "$HARBOR_API/system/gc/schedule" \
               -H "Content-Type: application/json" \
               -d "$GC_PAYLOAD"
@@ -207,7 +210,7 @@ spec:
           configure_retention() {
             local PROJECT_NAME="$1"
             local PROJECT_DATA
-            PROJECT_DATA=$(curl -sk -u "$AUTH" "$HARBOR_API/projects?name=$PROJECT_NAME")
+            PROJECT_DATA=$(curl -s -u "$AUTH" "$HARBOR_API/projects?name=$PROJECT_NAME")
             local PROJECT_ID
             PROJECT_ID=$(echo "$PROJECT_DATA" | jq -r '.[0].project_id')
             if [ "$PROJECT_ID" = "null" ] || [ -z "$PROJECT_ID" ]; then
@@ -217,7 +220,7 @@ spec:
 
             # Proxy-cache projects have a default retention policy — get its ID
             local RETENTION_ID
-            RETENTION_ID=$(curl -sk -u "$AUTH" \
+            RETENTION_ID=$(curl -s -u "$AUTH" \
               "$HARBOR_API/projects/$PROJECT_ID" | jq -r '.metadata.retention_id // empty')
 
             local PAYLOAD
@@ -240,7 +243,7 @@ spec:
             local HTTP
             if [ -n "$RETENTION_ID" ]; then
               # Update existing retention policy
-              HTTP=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+              HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
                 -X PUT "$HARBOR_API/retentions/$RETENTION_ID" \
                 -H "Content-Type: application/json" \
                 -d "$PAYLOAD")
@@ -251,7 +254,7 @@ spec:
               fi
             else
               # Create new retention policy
-              HTTP=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+              HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
                 -X POST "$HARBOR_API/retentions" \
                 -H "Content-Type: application/json" \
                 -d "$PAYLOAD")
@@ -275,7 +278,7 @@ spec:
             echo "Dragonfly detected — configuring preheat..."
 
             # Register preheat provider instance (idempotent)
-            EXISTING_INSTANCE=$(curl -sk -u "$AUTH" \
+            EXISTING_INSTANCE=$(curl -s -u "$AUTH" \
               "$HARBOR_API/p2p/preheat/instances" | \
               jq -r '.[] | select(.name == "dragonfly") | .id')
 
@@ -293,7 +296,7 @@ spec:
                   insecure: true,
                   default: true
                 }')
-              INST_HTTP=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+              INST_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
                 -X POST "$HARBOR_API/p2p/preheat/instances" \
                 -H "Content-Type: application/json" \
                 -d "$INSTANCE_PAYLOAD")
@@ -312,7 +315,7 @@ spec:
 
               # Check if policy already exists
               local EXISTING_POLICY
-              EXISTING_POLICY=$(curl -sk -u "$AUTH" \
+              EXISTING_POLICY=$(curl -s -u "$AUTH" \
                 "$HARBOR_API/projects/$PROJECT_NAME/preheat/policies" | \
                 jq -r '.[] | select(.name == "dragonfly-preheat") | .id')
 
@@ -335,7 +338,7 @@ spec:
                 }')
 
               local POLICY_HTTP
-              POLICY_HTTP=$(curl -sk -o /dev/null -w "%{http_code}" -u "$AUTH" \
+              POLICY_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
                 -X POST "$HARBOR_API/projects/$PROJECT_NAME/preheat/policies" \
                 -H "Content-Type: application/json" \
                 -d "$POLICY_PAYLOAD")

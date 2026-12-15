@@ -22,7 +22,7 @@ Filesystem-based storage under `/loki/`:
 - **Index**: TSDB with v13 schema, 24h period
 - **Compactor**: `/loki/compactor` — retention enforcement
 
-Currently using `emptyDir` — data does not persist across pod restarts. For durable storage, replace with a PVC backed by the Rook-Ceph StorageClass.
+Persisted on a PVC from the StatefulSet `volumeClaimTemplates` (`loki-data-loki-0`, 20Gi, `rook-ceph-block`, ReadWriteOnce), so the 7-day retention survives pod restarts. The pod sets `securityContext.fsGroup: 10001` (the `grafana/loki` image runs as UID 10001) so the volume is writable.
 
 ### Key Settings
 
@@ -37,9 +37,9 @@ Currently using `emptyDir` — data does not persist across pod restarts. For du
 
 ### Image
 
-Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/grafana/loki:<LOKI_VERSION>`
+Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/grafana/loki:3.6.7`
 
-Version pinned via `LOKI_VERSION` in `.env`.
+Version pinned in `argocd_applications/monitoring/loki/statefulset.yaml` (not in `.env` — ArgoCD deploys straight from git).
 
 ## Integration Points
 
@@ -69,6 +69,10 @@ kubectl -n monitoring logs loki-0
 Common causes:
 - Config syntax error in `loki-config.yaml` — check `kubectl -n monitoring describe configmap loki-config`
 - Harbor image pull failure — verify `harbor.k8s.local` is reachable from the node
+- PVC not bound — `kubectl -n monitoring get pvc loki-data-loki-0` should be `Bound` (needs a healthy `rook-ceph-block` StorageClass)
+- `permission denied` under `/loki` — the pod needs `securityContext.fsGroup: 10001`
+
+> Upgrading from the earlier `emptyDir` layout: `volumeClaimTemplates` cannot be added to an existing StatefulSet in place. If ArgoCD reports the StatefulSet as failing to sync, delete it (`kubectl -n monitoring delete statefulset loki`) and let ArgoCD recreate it — the old logs lived in `emptyDir` and were not persistent anyway.
 
 ### Grafana cannot reach Loki
 

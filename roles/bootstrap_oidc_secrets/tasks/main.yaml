@@ -1,0 +1,179 @@
+---
+# Bootstrap OIDC / admin credentials
+#
+# Generates, once, the credentials that used to be committed in plaintext:
+#   - Keycloak bootstrap admin password
+#   - OIDC client secrets for grafana, argocd, synapse and harbor
+#   - Grafana local admin password
+# and pre-creates the Secrets every consumer reads, before ArgoCD (or Sveltos)
+# deploys the apps. Same pattern as bootstrap_harbor_secret: generated on the
+# first run, read back and re-used on every later run (idempotent).
+#
+# Source of truth: Secret security/keycloak-oidc-clients (+ keycloak-admin,
+# monitoring/grafana-admin). Consumer Secrets are re-derived from it each run.
+
+- name: Create namespaces that hold OIDC secrets
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ item }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  loop:
+    - security
+    - monitoring
+    - harbor
+    - argocd
+
+- name: Read existing credential Secrets
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    name: "{{ item.name }}"
+    namespace: "{{ item.namespace }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  loop:
+    - { name: keycloak-oidc-clients, namespace: security }
+    - { name: keycloak-admin, namespace: security }
+    - { name: grafana-admin, namespace: monitoring }
+  loop_control:
+    label: "{{ item.namespace }}/{{ item.name }}"
+  register: existing_credentials
+  no_log: true
+
+- name: Generate missing credentials
+  ansible.builtin.set_fact:
+    _oidc_clients_data: >-
+      {{ existing_credentials.results[0].resources[0].data
+         if existing_credentials.results[0].resources | length > 0 else
+         {'GRAFANA_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
+          'ARGOCD_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
+          'SYNAPSE_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
+          'HARBOR_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode} }}
+    _keycloak_admin_data: >-
+      {{ existing_credentials.results[1].resources[0].data
+         if existing_credentials.results[1].resources | length > 0 else
+         {'username': 'admin' | b64encode,
+          'password': lookup('password', '/dev/null length=32 chars=ascii_letters,digits') | b64encode} }}
+    _grafana_admin_data: >-
+      {{ existing_credentials.results[2].resources[0].data
+         if existing_credentials.results[2].resources | length > 0 else
+         {'username': 'admin' | b64encode,
+          'password': lookup('password', '/dev/null length=32 chars=ascii_letters,digits') | b64encode} }}
+  no_log: true
+
+# Keycloak imports these as ${..._OIDC_CLIENT_SECRET} placeholders in
+# homelab-realm.json (env vars from this Secret).
+- name: Store OIDC client secrets for Keycloak
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: keycloak-oidc-clients
+        namespace: security
+      type: Opaque
+      data: "{{ _oidc_clients_data }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  no_log: true
+
+- name: Store Keycloak bootstrap admin credentials
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: keycloak-admin
+        namespace: security
+      type: Opaque
+      data: "{{ _keycloak_admin_data }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  no_log: true
+
+- name: Store Grafana admin credentials
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: grafana-admin
+        namespace: monitoring
+      type: Opaque
+      data: "{{ _grafana_admin_data }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  no_log: true
+
+# argocd-cm references this as $argocd-oidc-keycloak:clientSecret; ArgoCD only
+# resolves secrets labelled app.kubernetes.io/part-of: argocd.
+- name: Create ArgoCD OIDC client secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: argocd-oidc-keycloak
+        namespace: argocd
+        labels:
+          app.kubernetes.io/part-of: argocd
+      type: Opaque
+      data:
+        clientSecret: "{{ _oidc_clients_data.ARGOCD_OIDC_CLIENT_SECRET }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  no_log: true
+
+- name: Create Grafana and Synapse OIDC client secrets
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ item.name }}"
+        namespace: monitoring
+      type: Opaque
+      data:
+        clientSecret: "{{ _oidc_clients_data[item.key] }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  loop:
+    - { name: grafana-oidc-keycloak, key: GRAFANA_OIDC_CLIENT_SECRET }
+    - { name: synapse-oidc-keycloak, key: SYNAPSE_OIDC_CLIENT_SECRET }
+  loop_control:
+    label: "monitoring/{{ item.name }}"
+  no_log: true
+
+# Harbor reads its OIDC settings from CONFIG_OVERWRITE_JSON at startup; the
+# whole JSON lives in this Secret because it embeds the client secret.
+- name: Create Harbor OIDC configuration secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: harbor-oidc-config
+        namespace: harbor
+      type: Opaque
+      data:
+        CONFIG_OVERWRITE_JSON: "{{ _harbor_oidc_config | to_json | b64encode }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  vars:
+    _harbor_oidc_config:
+      auth_mode: oidc_auth
+      primary_auth_mode: true
+      oidc_name: Keycloak
+      oidc_endpoint: https://keycloak.k8s.local/realms/homelab
+      oidc_client_id: harbor
+      oidc_client_secret: "{{ _oidc_clients_data.HARBOR_OIDC_CLIENT_SECRET | b64decode }}"
+      oidc_scope: openid,profile,email,roles
+      oidc_groups_claim: roles
+      oidc_admin_group: cluster-admins
+      oidc_verify_cert: true
+      oidc_auto_onboard: true
+      oidc_user_claim: preferred_username
+  no_log: true

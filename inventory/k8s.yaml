@@ -4,9 +4,9 @@ proxmox:
     k8s-control-1:
       ansible_host: '{{ lookup("env", "K8S_CONTROL_1_IP") }}'
       vm_provision:
-        cpu: '{{ lookup("env", "K8S_CONTROL_1_CPU") | default("2") }}'
-        memory_mb: '{{ lookup("env", "K8S_CONTROL_1_MEM_MB") | default("4096") }}'
-        disk_gb: '{{ lookup("env", "K8S_CONTROL_1_DISK_GB") | default("20") }}'
+        cpu: '{{ lookup("env", "K8S_CONTROL_1_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_CONTROL_1_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_CONTROL_1_DISK_GB") }}'
         ip: '{{ lookup("env", "K8S_CONTROL_1_IP") }}'
         ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
         ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
@@ -16,21 +16,22 @@ proxmox:
     k8s-control-2:
       ansible_host: '{{ lookup("env", "K8S_CONTROL_2_IP") }}'
       vm_provision:
-        cpu: '{{ lookup("env", "K8S_CONTROL_2_CPU") | default("2") }}'
-        memory_mb: '{{ lookup("env", "K8S_CONTROL_2_MEM_MB") | default("4096") }}'
-        disk_gb: '{{ lookup("env", "K8S_CONTROL_2_DISK_GB") | default("20") }}'
+        cpu: '{{ lookup("env", "K8S_CONTROL_2_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_CONTROL_2_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_CONTROL_2_DISK_GB") }}'
         ip: '{{ lookup("env", "K8S_CONTROL_2_IP") }}'
         ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
         ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
-        proxmox_cluster: cluster_2
+        # Single-Proxmox mode: falls back to cluster_1 when PROXMOX_API_HOST_2 is empty
+        proxmox_cluster: '{{ "cluster_2" if lookup("env", "PROXMOX_API_HOST_2") else "cluster_1" }}'
       labels:
         role: secondary-control
     k8s-node-1:
       ansible_host: '{{ lookup("env", "K8S_NODE_1_IP") }}'
       vm_provision:
-        cpu: '{{ lookup("env", "K8S_NODE_1_CPU") | default("2") }}'
-        memory_mb: '{{ lookup("env", "K8S_NODE_1_MEM_MB") | default("4096") }}'
-        disk_gb: '{{ lookup("env", "K8S_NODE_1_DISK_GB") | default("20") }}'
+        cpu: '{{ lookup("env", "K8S_NODE_1_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_NODE_1_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_NODE_1_DISK_GB") }}'
         ip: '{{ lookup("env", "K8S_NODE_1_IP") }}'
         ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
         ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
@@ -45,9 +46,9 @@ proxmox:
     k8s-node-2:
       ansible_host: '{{ lookup("env", "K8S_NODE_2_IP") }}'
       vm_provision:
-        cpu: '{{ lookup("env", "K8S_NODE_2_CPU") | default("2") }}'
-        memory_mb: '{{ lookup("env", "K8S_NODE_2_MEM_MB") | default("4096") }}'
-        disk_gb: '{{ lookup("env", "K8S_NODE_2_DISK_GB") | default("20") }}'
+        cpu: '{{ lookup("env", "K8S_NODE_2_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_NODE_2_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_NODE_2_DISK_GB") }}'
         ip: '{{ lookup("env", "K8S_NODE_2_IP") }}'
         ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
         ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
@@ -62,13 +63,14 @@ proxmox:
     k8s-node-3:
       ansible_host: '{{ lookup("env", "K8S_NODE_3_IP") }}'
       vm_provision:
-        cpu: '{{ lookup("env", "K8S_NODE_3_CPU") | default("2") }}'
-        memory_mb: '{{ lookup("env", "K8S_NODE_3_MEM_MB") | default("4096") }}'
-        disk_gb: '{{ lookup("env", "K8S_NODE_3_DISK_GB") | default("20") }}'
+        cpu: '{{ lookup("env", "K8S_NODE_3_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_NODE_3_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_NODE_3_DISK_GB") }}'
         ip: '{{ lookup("env", "K8S_NODE_3_IP") }}'
         ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
         ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
-        proxmox_cluster: cluster_2
+        # Single-Proxmox mode: falls back to cluster_1 when PROXMOX_API_HOST_2 is empty
+        proxmox_cluster: '{{ "cluster_2" if lookup("env", "PROXMOX_API_HOST_2") else "cluster_1" }}'
       labels:
         role: infra
         compute: cpu
@@ -79,13 +81,14 @@ proxmox:
     k8s-node-4:
       ansible_host: '{{ lookup("env", "K8S_NODE_4_IP") }}'
       vm_provision:
-        cpu: '{{ lookup("env", "K8S_NODE_4_CPU") | default("2") }}'
-        memory_mb: '{{ lookup("env", "K8S_NODE_4_MEM_MB") | default("4096") }}'
-        disk_gb: '{{ lookup("env", "K8S_NODE_4_DISK_GB") | default("20") }}'
+        cpu: '{{ lookup("env", "K8S_NODE_4_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_NODE_4_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_NODE_4_DISK_GB") }}'
         ip: '{{ lookup("env", "K8S_NODE_4_IP") }}'
         ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
         ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
-        proxmox_cluster: cluster_2
+        # Single-Proxmox mode: falls back to cluster_1 when PROXMOX_API_HOST_2 is empty
+        proxmox_cluster: '{{ "cluster_2" if lookup("env", "PROXMOX_API_HOST_2") else "cluster_1" }}'
       labels:
         role: platform
         compute: cpu
@@ -120,20 +123,20 @@ k8s:
         k8s-node-4:
           ansible_host: '{{ lookup("env", "K8S_NODE_4_IP") }}'
   vars:
-    K8S_VERSION: '{{ lookup("env", "K8S_VERSION") | default("1.34") }}'
-    CRIO_VERSION: '{{ lookup("env", "CRIO_VERSION") | default("1.33") }}'
-    CILIUM_VERSION: '{{ lookup("env", "CILIUM_VERSION") | default("1.18.1") }}'
+    K8S_VERSION: '{{ lookup("env", "K8S_VERSION") }}'
+    CRIO_VERSION: '{{ lookup("env", "CRIO_VERSION") }}'
+    CILIUM_VERSION: '{{ lookup("env", "CILIUM_VERSION") }}'
     CILIUM_LOADBALANCER_IPPOOL: '{{ lookup("env", "CILIUM_LOADBALANCER_IPPOOL") }}'
-    ENABLE_GATEWAY_API: '{{ lookup("env", "ENABLE_GATEWAY_API") | default("False") }}'
-    ENABLE_CEPH: '{{ lookup("env", "ENABLE_CEPH") | default("false") }}'
-    ENABLE_CUDA: '{{ lookup("env", "ENABLE_CUDA") | default("false") }}'
-    ENABLE_ISTIO: '{{ lookup("env", "ENABLE_ISTIO") | default("false") }}'
+    ENABLE_GATEWAY_API: '{{ lookup("env", "ENABLE_GATEWAY_API") }}'
+    ENABLE_CEPH: '{{ lookup("env", "ENABLE_CEPH") }}'
+    ENABLE_CUDA: '{{ lookup("env", "ENABLE_CUDA") }}'
+    ENABLE_ISTIO: '{{ lookup("env", "ENABLE_ISTIO") }}'
     k8s_vip: '{{ lookup("env", "K8S_VIP") }}'
-    kube_vip_version: '{{ lookup("env", "KUBE_VIP_VERSION") | default("0.8.7") }}'
-    NVIDIA_DEVICE_PLUGIN_VERSION: '{{ lookup("env", "NVIDIA_DEVICE_PLUGIN_VERSION") | default("v0.18.2") }}'
-    ansible_user: '{{ lookup("env", "K8S_SSH_USER") | default(ansible_user_id) }}'
-    ansible_ssh_private_key_file: '{{ lookup("env", "K8S_SSH_KEY") | default("~/.ssh/id_rsa") }}'
-    ansible_ssh_public_key_file: '{{ lookup("env", "K8S_SSH_PUB_KEY") | default("~/.ssh/id_rsa.pub") }}'
+    kube_vip_version: '{{ lookup("env", "KUBE_VIP_VERSION") }}'
+    NVIDIA_DEVICE_PLUGIN_VERSION: '{{ lookup("env", "NVIDIA_DEVICE_PLUGIN_VERSION") }}'
+    ansible_user: '{{ lookup("env", "K8S_SSH_USER") }}'
+    ansible_ssh_private_key_file: '{{ lookup("env", "K8S_SSH_KEY") }}'
+    ansible_ssh_public_key_file: '{{ lookup("env", "K8S_SSH_PUB_KEY") }}'
     ansible_python_interpreter: /usr/bin/python3
     ansible_connection: ssh
     ansible_ssh_common_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'

@@ -2,6 +2,8 @@
 
 - include_tasks: install_helm.yaml
 
+# cilium/hubble CLIs track upstream "stable"; only download when the installed
+# binary is a different version.
 - name: Install Cilium CLI
   block:
     - name: Fetch latest Cilium CLI version
@@ -9,6 +11,15 @@
         url: https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt
         return_content: yes
       register: cilium_cli_version
+      retries: 5
+      delay: 10
+      until: cilium_cli_version is success
+
+    - name: Get installed cilium-cli version
+      ansible.builtin.command: /usr/local/bin/cilium version --client
+      register: cilium_cli_installed
+      changed_when: false
+      failed_when: false
 
     - name: Install cilium-cli
       ansible.builtin.unarchive:
@@ -19,6 +30,11 @@
         owner: "{{ ansible_facts.user_id }}"
         group: "{{ ansible_facts.user_id }}"
       become: true
+      retries: 5
+      delay: 10
+      register: cilium_cli_download
+      until: cilium_cli_download is success
+      when: (cilium_cli_version.content | trim) not in cilium_cli_installed.stdout | default('')
 
 - name: Install Hubble CLI
   block:
@@ -27,6 +43,15 @@
         url: https://raw.githubusercontent.com/cilium/hubble/master/stable.txt
         return_content: yes
       register: hubble_cli_version
+      retries: 5
+      delay: 10
+      until: hubble_cli_version is success
+
+    - name: Get installed hubble-cli version
+      ansible.builtin.command: /usr/local/bin/hubble version
+      register: hubble_cli_installed
+      changed_when: false
+      failed_when: false
 
     - name: Install hubble-cli
       ansible.builtin.unarchive:
@@ -37,6 +62,11 @@
         owner: "{{ ansible_facts.user_id }}"
         group: "{{ ansible_facts.user_id }}"
       become: true
+      retries: 5
+      delay: 10
+      register: hubble_cli_download
+      until: hubble_cli_download is success
+      when: (hubble_cli_version.content | trim) not in hubble_cli_installed.stdout | default('')
 
 - name: Install Istio CLI (istioctl)
   block:
@@ -62,6 +92,10 @@
             dest: /tmp/istioctl.tar.gz
             mode: '0644'
           become: false
+          retries: 5
+          delay: 10
+          register: istioctl_download
+          until: istioctl_download is success
 
         - name: Extract istioctl binary
           ansible.builtin.unarchive:
@@ -91,6 +125,9 @@
   delegate_to: localhost
 
 # Setup secondary storage pools on Proxmox (must complete before VM provisioning)
+# Secondary disks become Rook OSDs; without Rook, leave them untouched.
 - name: Setup secondary storage for worker nodes
   include_tasks: setup_secondary_storage.yaml
-  when: groups['k8s-nodes'] | length > 0
+  when:
+    - groups['k8s-nodes'] | length > 0
+    - lookup('env', 'ENABLE_ROOK') == 'true'

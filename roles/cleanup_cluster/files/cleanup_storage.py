@@ -26,6 +26,7 @@ Environment Variables:
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -62,6 +63,13 @@ def get_proxmox_connection():
     user = getenv("PROXMOX_USER")
     password = getenv("PROXMOX_PASSWORD", getenv("PROXMOX_PASS"))
     verify_ssl = getenv_bool("PROXMOX_VERIFY_SSL", False)
+    # Optional CA bundle (PROXMOX_CA_CERT): verify the Proxmox API certificate
+    # against it instead of skipping TLS verification.
+    _ca_cert = os.environ.get("PROXMOX_CA_CERT", "")
+    if _ca_cert:
+        if not os.path.isfile(_ca_cert):
+            sys.exit(f"PROXMOX_CA_CERT={_ca_cert} does not exist")
+        verify_ssl = _ca_cert
 
     try:
         if token_name and token_value:
@@ -76,6 +84,15 @@ def get_proxmox_connection():
         sys.exit(1)
 
 
+# Proxmox reports a finished task as "OK", as "WARNINGS: <n>" when it succeeded
+# but logged warnings, or with an error message when it failed.
+_TASK_WARNINGS_RE = re.compile(r"^WARNINGS: \d+$")
+
+
+def task_succeeded(exitstatus):
+    return exitstatus == "OK" or bool(_TASK_WARNINGS_RE.match(exitstatus or ""))
+
+
 def wait_for_task(proxmox, node, upid, timeout=TASK_TIMEOUT):
     """Wait for an async Proxmox task (UPID) to complete."""
     logging.info(f"Waiting for task: {upid}")
@@ -88,7 +105,7 @@ def wait_for_task(proxmox, node, upid, timeout=TASK_TIMEOUT):
 
             if task_status == "stopped":
                 exitstatus = status.get("exitstatus", "")
-                if exitstatus == "OK":
+                if task_succeeded(exitstatus):
                     logging.info("Task completed successfully")
                     return True
                 else:
@@ -105,17 +122,22 @@ def wait_for_task(proxmox, node, upid, timeout=TASK_TIMEOUT):
 
 
 def find_secondary_storage_pools(proxmox, storage_base_name):
-    """Find all Proxmox storage pools matching the base name pattern."""
+    """Find all Proxmox storage pools matching the base name pattern.
+
+    Fatal on error: if the pools cannot be listed they cannot be removed, and the
+    LVM cleanup that follows must not run underneath a still-registered storage.
+    """
     pools = []
     try:
         storages = proxmox.storage.get()
-        for storage in storages:
-            name = storage.get("storage", "")
-            # Match vm-storage-1, vm-storage-2, etc.
-            if name.startswith(f"{storage_base_name}-") and name[len(f"{storage_base_name}-"):].isdigit():
-                pools.append(storage)
     except Exception as e:
-        logging.warning(f"Failed to list storage pools: {e}")
+        logging.error(f"Failed to list storage pools: {e}")
+        sys.exit(1)
+    for storage in storages:
+        name = storage.get("storage", "")
+        # Match vm-storage-1, vm-storage-2, etc.
+        if name.startswith(f"{storage_base_name}-") and name[len(f"{storage_base_name}-"):].isdigit():
+            pools.append(storage)
     return pools
 
 
@@ -131,29 +153,6 @@ def find_secondary_vgs(proxmox, node, vg_base_name):
     except Exception as e:
         logging.warning(f"Failed to list LVM thin pools: {e}")
     return vgs
-
-
-def find_disk_for_vg(proxmox, node, vg_name):
-    """
-    Find the physical disk device backing a given VG.
-
-    Queries the Proxmox disks API and looks for disks whose 'used' field
-    references the VG name (Proxmox reports 'LVM' for LVM-used disks).
-    Falls back to checking LVM PV info.
-    """
-    try:
-        disks = proxmox.nodes(node).disks.list.get()
-        for disk in disks:
-            devpath = disk.get("devpath", "")
-            used = disk.get("used", "")
-            # Proxmox marks LVM disks with "LVM" in used field
-            # We need to cross-reference with the VG
-            if used == "LVM" and devpath:
-                # This disk has LVM - we'll return it and let the caller
-                # verify via the SSH cleanup which VG it belongs to
-                yield devpath
-    except Exception as e:
-        logging.warning(f"Failed to query disks API: {e}")
 
 
 def remove_storage_pool(proxmox, storage_name):
@@ -188,10 +187,13 @@ def main():
     logging.info(f"Found {len(pools)} secondary storage pool(s) to remove")
 
     removed_pools = []
+    failed_pools = []
     for pool in pools:
         name = pool.get("storage", "")
         if remove_storage_pool(proxmox, name):
             removed_pools.append(name)
+        else:
+            failed_pools.append(name)
 
     # Step 2: Find VGs that need to be cleaned up
     # After removing storage pools, we still need to clean up LVM structures
@@ -204,26 +206,23 @@ def main():
         vg_name = vg.get("vg", "")
         vg_info.append({"vg_name": vg_name})
 
-    # Step 3: Identify backing disks for the VGs
-    # We need to find which physical disks back the secondary VGs
-    # This info is used by the Ansible task to run cleanup commands via SSH
-    disks_to_wipe = []
-    for devpath in find_disk_for_vg(proxmox, node, vg_base_name):
-        disks_to_wipe.append(devpath)
-
-    # Deduplicate
-    disks_to_wipe = list(set(disks_to_wipe))
-
+    # The backing disks are resolved by the Ansible task itself (vgs on the
+    # Proxmox host), which only touches VGs named exactly <VG_NAME>-<N>.
     result = {
         "changed": len(removed_pools) > 0,
         "removed_pools": removed_pools,
+        "failed_pools": failed_pools,
         "vgs_to_clean": vg_info,
-        "disks_to_wipe": disks_to_wipe,
         "message": f"Removed {len(removed_pools)} storage pool(s), "
-                   f"{len(vg_info)} VG(s) to clean, "
-                   f"{len(disks_to_wipe)} disk(s) to wipe",
+                   f"{len(failed_pools)} failed, "
+                   f"{len(vg_info)} VG(s) to clean",
     }
     print(json.dumps(result, indent=2))
+    if failed_pools:
+        # Non-zero exit stops the play before the LVM cleanup wipes disks that
+        # are still registered as Proxmox storage.
+        logging.error(f"Failed to remove storage pool(s): {failed_pools}")
+        return 1
     return 0
 
 

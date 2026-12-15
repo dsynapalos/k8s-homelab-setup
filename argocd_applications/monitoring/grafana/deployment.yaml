@@ -37,7 +37,22 @@ spec:
             - name: GF_AUTH_GENERIC_OAUTH_CLIENT_ID
               value: "grafana"
             - name: GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET
-              value: "grafana-keycloak-secret"
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-oidc-keycloak
+                  key: clientSecret
+            # Local admin is only a break-glass account (login form disabled,
+            # OIDC auto-login); set a generated password instead of admin/admin.
+            - name: GF_SECURITY_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: username
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: password
             - name: GF_AUTH_GENERIC_OAUTH_SCOPES
               value: "openid profile email roles"
             - name: GF_AUTH_GENERIC_OAUTH_AUTH_URL

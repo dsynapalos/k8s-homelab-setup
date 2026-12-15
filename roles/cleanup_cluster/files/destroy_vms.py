@@ -22,6 +22,7 @@ Environment Variables:
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -58,6 +59,13 @@ def get_proxmox_connection():
     user = getenv("PROXMOX_USER")
     password = getenv("PROXMOX_PASSWORD", getenv("PROXMOX_PASS"))
     verify_ssl = getenv_bool("PROXMOX_VERIFY_SSL", False)
+    # Optional CA bundle (PROXMOX_CA_CERT): verify the Proxmox API certificate
+    # against it instead of skipping TLS verification.
+    _ca_cert = os.environ.get("PROXMOX_CA_CERT", "")
+    if _ca_cert:
+        if not os.path.isfile(_ca_cert):
+            sys.exit(f"PROXMOX_CA_CERT={_ca_cert} does not exist")
+        verify_ssl = _ca_cert
 
     try:
         if token_name and token_value:
@@ -72,6 +80,15 @@ def get_proxmox_connection():
         sys.exit(1)
 
 
+# Proxmox reports a finished task as "OK", as "WARNINGS: <n>" when it succeeded
+# but logged warnings, or with an error message when it failed.
+_TASK_WARNINGS_RE = re.compile(r"^WARNINGS: \d+$")
+
+
+def task_succeeded(exitstatus):
+    return exitstatus == "OK" or bool(_TASK_WARNINGS_RE.match(exitstatus or ""))
+
+
 def wait_for_task(proxmox, node, upid, timeout=TASK_TIMEOUT):
     """Wait for an async Proxmox task (UPID) to complete."""
     logging.info(f"Waiting for task: {upid}")
@@ -84,7 +101,9 @@ def wait_for_task(proxmox, node, upid, timeout=TASK_TIMEOUT):
 
             if task_status == "stopped":
                 exitstatus = status.get("exitstatus", "")
-                if exitstatus == "OK":
+                if task_succeeded(exitstatus):
+                    if exitstatus != "OK":
+                        logging.warning(f"Task finished with {exitstatus}")
                     logging.info("Task completed successfully")
                     return True
                 else:
@@ -151,17 +170,23 @@ def main():
         logging.error(f"Failed to list VMs on node {node}: {e}")
         sys.exit(1)
 
-    # Build a map of name -> vmid for target VMs
-    targets = {}
+    # Build the list of (name, vmid) targets. A name can match several VMs
+    # (e.g. duplicates left by an earlier failed run): destroy all of them
+    # instead of only the last one seen.
+    targets = []
     for vm in existing_vms:
         name = vm.get("name", "")
         vmid = vm.get("vmid")
         if name in vm_names:
-            targets[name] = vmid
+            targets.append((name, vmid))
+    target_names = [name for name, _ in targets]
+    for name in set(target_names):
+        if target_names.count(name) > 1:
+            logging.warning(f"{target_names.count(name)} VMs named '{name}' found on node {node} - destroying all of them")
 
     # Report VMs not found
     for name in vm_names:
-        if name not in targets:
+        if name not in target_names:
             logging.info(f"VM '{name}' not found on node {node} - skipping")
 
     if not targets:
@@ -173,7 +198,7 @@ def main():
     destroyed = []
     failed = []
 
-    for name, vmid in targets.items():
+    for name, vmid in targets:
         logging.info(f"Processing VM: {name} (vmid={vmid})")
 
         # Stop the VM first

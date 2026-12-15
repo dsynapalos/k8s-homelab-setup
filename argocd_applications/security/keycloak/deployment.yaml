@@ -25,11 +25,23 @@ spec:
       - name: keycloak
         image: harbor.k8s.local/quay-cache/keycloak/keycloak:26.5.3
         args: ["start", "--import-realm"]
+        # *_OIDC_CLIENT_SECRET env vars fill the ${...} placeholders in
+        # homelab-realm.json at --import-realm time. Both Secrets are generated
+        # by Ansible (roles/bootstrap_oidc_secrets) — nothing committed in git.
+        envFrom:
+        - secretRef:
+            name: keycloak-oidc-clients
         env:
         - name: KC_BOOTSTRAP_ADMIN_USERNAME
-          value: "admin"
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-admin
+              key: username
         - name: KC_BOOTSTRAP_ADMIN_PASSWORD
-          value: "admin"
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-admin
+              key: password
         - name: KC_DB
           value: "postgres"
         - name: KC_DB_URL_HOST

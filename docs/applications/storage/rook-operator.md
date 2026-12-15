@@ -29,7 +29,7 @@ This is a prerequisite for all in-cluster persistent storage: block volumes, sha
 | `CSI_PROVISIONER_REPLICAS` | `1` | Single-node cluster, no need for HA provisioner |
 | `CSI_ENABLE_CEPHFS_SNAPSHOTTER` | `true` | Enable CephFS volume snapshots |
 | `CSI_ENABLE_RBD_SNAPSHOTTER` | `true` | Enable block volume snapshots |
-| `ROOK_ENABLE_DISCOVERY_DAEMON` | `true` | Auto-detects raw block devices on worker nodes |
+| `ROOK_ENABLE_DISCOVERY_DAEMON` | `false` | Disabled — OSDs come from the CephCluster `deviceFilter` (`^sd[b-z]`), and the `rook-discover` DaemonSet has no role-taint tolerations so it could not schedule on tainted workers |
 | `ROOK_CSI_ENABLE_HOST_NETWORK` | `false` | Pod network is sufficient for test clusters |
 
 **ArgoCD sync policy**: `prune: false` (never auto-delete the operator), `selfHeal: true`.
@@ -64,9 +64,9 @@ kubectl get crd | grep ceph
 kubectl get pods -n rook-ceph -l app=csi-rbdplugin
 kubectl get pods -n rook-ceph -l app=csi-cephfsplugin
 
-# Check discovery daemon (finds raw block devices)
-kubectl get pods -n rook-ceph -l app=rook-discover
-kubectl logs -n rook-ceph -l app=rook-discover --tail=20
+# Device discovery is done by the OSD prepare jobs (deviceFilter), not rook-discover
+kubectl get pods -n rook-ceph -l app=rook-ceph-osd-prepare
+kubectl logs -n rook-ceph -l app=rook-ceph-osd-prepare --tail=20
 
 # Check ArgoCD sync status
 kubectl get application rook-operator -n argocd

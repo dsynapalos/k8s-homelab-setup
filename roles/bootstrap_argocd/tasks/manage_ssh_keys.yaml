@@ -24,19 +24,6 @@
     argocd_private_key_content: "{{ argocd_private_key_new['content'] | b64decode }}"
   no_log: true
 
-- name: store public key in kubernetes configmap for idempotency
-  kubernetes.core.k8s:
-    state: present
-    definition:
-      apiVersion: v1
-      kind: ConfigMap
-      metadata:
-        name: argocd-ssh-public-key
-        namespace: argocd
-      data:
-        publicKey: "{{ argocd_public_key_content }}"
-    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
-
 - name: create kubernetes secret with argocd ssh private key
   kubernetes.core.k8s:
     state: present
@@ -49,12 +36,26 @@
         labels:
           argocd.argoproj.io/secret-type: repository
       type: Opaque
-      stringData:
-        type: git
-        url: "{{ REPOSITORY_SSH_URL }}"
-        sshPrivateKey: "{{ argocd_private_key_content }}"
+      data:
+        type: "{{ 'git' | b64encode }}"
+        url: "{{ REPOSITORY_SSH_URL | b64encode }}"
+        sshPrivateKey: "{{ argocd_private_key_content | b64encode }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
   no_log: true
+
+# Written after the Secret: its presence marks the key pair as fully stored.
+- name: store public key in kubernetes configmap for idempotency
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: argocd-ssh-public-key
+        namespace: argocd
+      data:
+        publicKey: "{{ argocd_public_key_content }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
 
 - name: delete temporary ssh key files
   ansible.builtin.file:

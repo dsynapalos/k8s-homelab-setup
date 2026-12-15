@@ -1,9 +1,11 @@
-- name: test ansible runner
+- name: validate configuration and prepare localhost
   hosts: localhost
   become: false
   gather_facts: true
   roles:
-    - test_ansible_runner
+    - role: validate_env
+      vars:
+        validate_env_scope: cluster
     - setup_localhost
 
 - name: provision infrastructure
@@ -29,8 +31,11 @@
   roles:
     - setup_cluster_node
 
+# Only the primary control plane: the root CA key must exist exactly once.
+# (Running on every control plane generated one root CA per node, and the
+# fetches raced to /tmp/homelab-pki — the cluster CA could change on re-run.)
 - name: generate homelab PKI
-  hosts: k8s-control
+  hosts: k8s-control-1
   gather_facts: false
   become: true
   roles:
@@ -86,12 +91,13 @@
   roles:
     - bootstrap_pki_secret
 
-- name: bootstrap Harbor admin secret
+- name: bootstrap application secrets (Harbor admin, OIDC clients, Keycloak/Grafana admin)
   hosts: localhost
   gather_facts: false
   become: false
   roles:
     - bootstrap_harbor_secret
+    - bootstrap_oidc_secrets
 
 - name: setup storage classes
   hosts: localhost
@@ -108,7 +114,7 @@
 - name: setup applications
   hosts: localhost
   gather_facts: false
-  become: true
+  become: false
   roles:
     - bootstrap_applications
 

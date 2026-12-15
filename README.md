@@ -15,7 +15,7 @@ python3 cleanup-clusters.py     # Teardown (destroys VMs, wipes storage)
 python3 expose-ca.py            # Re-display root CA trust scripts
 ```
 
-A single `.env` file controls everything — node IPs, versions, feature flags. Optional features are off by default and enabled with `ENABLE_*` flags.
+A single `.env` file controls everything — node IPs, versions, feature flags. Optional features are enabled with `ENABLE_*` flags (`true`/`false`). The entry points re-exec under the project `.venv` automatically, validate `.env` before touching anything (missing variables, ambiguous flag values), and exit non-zero when the playbook fails.
 
 ## What Gets Built
 
@@ -26,15 +26,15 @@ A single `.env` file controls everything — node IPs, versions, feature flags. 
 | **GitOps** | ArgoCD with automated SSH deploy key registration |
 | **Monitoring** | Prometheus, Grafana, Thanos (long-term storage), Node Exporter |
 | **Alerting** | Alertmanager → Matrix Synapse → Element mobile notifications |
-| **Storage** | CephFS CSI driver or Rook-Ceph in-cluster storage *(optional)* |
+| **Storage** | Rook-Ceph in-cluster block + object storage (required); external CephFS CSI driver *(optional add-on)* |
 | **GPU** | NVIDIA PCI passthrough, LTS drivers, DCGM Exporter *(optional)* |
 | **Service Mesh** | Istio Ambient mode — sidecar-less mTLS via ztunnel *(optional)* |
 
 ## Quick Start
 
 ```bash
-# 1. Initialize environment (Python venv + dependencies)
-sudo chmod +x init.sh && ./init.sh
+# 1. Initialize environment (Python venv + pinned dependencies from requirements.txt)
+./init.sh
 
 # 2. Configure
 cp example.env .env    # Edit with your values
@@ -65,5 +65,5 @@ All documentation lives in [`docs/`](docs/README.md). The [Documentation Guide](
 
 - [Architecture Diagrams](docs/diagrams/README.md) — Self-contained SVG diagrams (pipeline, GitOps, infrastructure, networking, storage)
 - [Networking](docs/infrastructure/networking.md) — Cilium CNI, Istio Ambient, ingress
-- [Storage](docs/infrastructure/storage.md) — CephFS CSI and Rook-Ceph options
+- [Storage](docs/infrastructure/storage.md) — Rook-Ceph and the optional external CephFS CSI driver
 - [GPU Support](docs/infrastructure/gpu-support.md) — NVIDIA passthrough, drivers, monitoring

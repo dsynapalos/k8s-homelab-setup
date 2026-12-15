@@ -12,7 +12,7 @@ If you're running ML training, inference, or any CUDA workload in your homelab, 
 
 ### Layer 1: PCI Passthrough (Proxmox → VM)
 
-During VM creation, the `provision_infra` role detects nodes with the `compute: cuda` label in inventory and configures PCI passthrough:
+Everything below is gated by `ENABLE_CUDA=true` — with the flag off, `compute: cuda` hosts get no passthrough and no drivers. During VM creation, the `provision_infra` role detects nodes with the `compute: cuda` label in inventory and configures PCI passthrough:
 
 - Sets the VM machine type to Q35 (required for PCIe passthrough)
 - Attaches the GPU via `hostpci0: {PCI_ADDRESS},pcie=1,x-vga=0`
@@ -22,7 +22,7 @@ During VM creation, the `provision_infra` role detects nodes with the `compute: 
 
 ### Layer 2: Driver Installation (VM OS)
 
-The `setup_os` role's `configure_cuda.yaml` runs on nodes with `compute: cuda`:
+The `setup_os` role's `configure_cuda.yaml` runs on nodes with `compute: cuda` when `ENABLE_CUDA=true`:
 
 - Queries `ubuntu-drivers list --gpgpu` for available LTS server drivers
 - Selects the **second-latest** version (most battle-tested, not bleeding edge)
@@ -98,7 +98,7 @@ When `ENABLE_CUDA=true`, the monitoring stack includes GPU-specific components:
 | [Grafana](../applications/monitoring/grafana.md) | NVIDIA GPU Dashboard with 8 panels (utilization, temp, power, memory, clocks, PCIe) |
 | [Alertmanager](../applications/monitoring/alertmanager.md) | Routes GPU temperature alerts to Matrix chat room |
 
-**Metric deduplication**: DCGM adds pod/container labels when a GPU is allocated, creating duplicate time series. Dashboard queries use `max() by (gpu, Hostname)` aggregation, and Prometheus only scrapes the Service endpoint (not pod annotations).
+**Metric deduplication**: DCGM adds pod/container labels when a workload has a GPU allocated, creating duplicate time series. (The exporter itself does not request a GPU — it sees all GPUs via `NVIDIA_VISIBLE_DEVICES=all` on the nvidia runtime.) Dashboard queries use `max() by (gpu, Hostname)` aggregation, and Prometheus only scrapes the Service endpoint (not pod annotations).
 
 ## Stress Testing
 
@@ -221,7 +221,7 @@ ssh <gpu-node> "dmesg | grep -i -E 'nvidia|vfio|iommu'"
 
 **Pod can't access GPU ("nvidia.com/gpu" not in allocatable)**: Ensure the device plugin pod is Running. Check that the node has the `compute: cuda` label. Verify both `runtimeClassName: nvidia` and `resources.limits.nvidia.com/gpu` are set in the pod spec.
 
-**DCGM Exporter pod CrashLoopBackOff**: The exporter must have `runtimeClassName: nvidia` and request `nvidia.com/gpu: 1`. If the device plugin hasn't registered the GPU yet, the pod can't be scheduled.
+**DCGM Exporter pod CrashLoopBackOff**: The exporter must have `runtimeClassName: nvidia` and `NVIDIA_VISIBLE_DEVICES=all`; it does not request `nvidia.com/gpu`. Verify `nvidia-smi` works on the node.
 
 ---
 

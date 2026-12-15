@@ -9,7 +9,9 @@ data:
     name: Keycloak
     issuer: https://keycloak.k8s.local/realms/homelab
     clientID: argocd
-    clientSecret: argocd-keycloak-secret
+    # Resolved from Secret argocd/argocd-oidc-keycloak (created by Ansible,
+    # labelled app.kubernetes.io/part-of: argocd)
+    clientSecret: $argocd-oidc-keycloak:clientSecret
     requestedScopes:
       - openid
       - profile

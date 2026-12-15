@@ -1,5 +1,5 @@
 - name: create argocd namespace
-  ansible.builtin.k8s:
+  kubernetes.core.k8s:
     state: present
     definition:
       apiVersion: v1
@@ -9,7 +9,7 @@
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
 
 - name: install argocd
-  ansible.builtin.k8s:
+  kubernetes.core.k8s:
     state: present
     src: https://raw.githubusercontent.com/argoproj/argo-cd/v{{ ARGOCD_VERSION }}/manifests/install.yaml
     namespace: argocd
@@ -233,15 +233,30 @@
   register: public_key_configmap
   ignore_errors: true
 
+- name: check if argocd repository ssh key secret exists
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    name: argocd-repo-ssh-key
+    namespace: argocd
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  register: repo_key_secret
+  no_log: true
+
 - name: read existing public key from configmap
   ansible.builtin.set_fact:
     argocd_public_key_content: "{{ public_key_configmap.resources[0].data.publicKey | trim }}"
-  when: public_key_configmap.resources | default([]) | length > 0
+  when:
+    - public_key_configmap.resources | default([]) | length > 0
+    - repo_key_secret.resources | default([]) | length > 0
 
+# (Re)generate when either half is missing, e.g. an earlier run failed between
+# writing the Secret and the ConfigMap.
 - name: manage ssh keys for repository access
   ansible.builtin.include_tasks: manage_ssh_keys.yaml
-  when: 
-    - public_key_configmap.resources | default([]) | length == 0
+  when: >-
+    public_key_configmap.resources | default([]) | length == 0 or
+    repo_key_secret.resources | default([]) | length == 0
 
 - name: extract repository host and project path from repository url
   ansible.builtin.set_fact:
@@ -260,6 +275,7 @@
     status_code: [200]
     validate_certs: true
   register: existing_deploy_keys
+  no_log: true  # request headers carry REPOSITORY_TOKEN
   when: 
     - "'gitlab' in repository_host"
   ignore_errors: true
@@ -294,6 +310,7 @@
     status_code: [201, 400]
     validate_certs: true
   register: deploy_key_result
+  no_log: true  # request headers carry REPOSITORY_TOKEN
   when: 
     - "'gitlab' in repository_host"
     - not (deploy_key_already_registered | default(false))

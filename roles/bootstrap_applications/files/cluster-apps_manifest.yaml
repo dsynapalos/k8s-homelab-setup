@@ -9,8 +9,9 @@ spec:
     repoURL: "git@gitlab.com:dsynapalos/cluster-setup.git"
     targetRevision: main
     path: argocd_applications/cluster-apps
-    directory:
-      recurse: false
+    # Kustomize source so bootstrap_applications can patch the tier
+    # Applications (feature-flag excludes) without breaking sync-wave ordering
+    kustomize: {}
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

@@ -1,7 +1,18 @@
+# Synapse itself needs no Kubernetes API access (it is exposed via Ingress),
+# so its ServiceAccount has no bindings and no mounted token.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: matrix
+  namespace: monitoring
+automountServiceAccountToken: false
+---
+# Used only by the bootstrap Job (bot registration needs exec into Synapse and
+# writes the matrix-bot Secret).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: matrix-bootstrap
   namespace: monitoring
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -31,7 +42,7 @@ metadata:
   namespace: monitoring
 subjects:
 - kind: ServiceAccount
-  name: matrix
+  name: matrix-bootstrap
   namespace: monitoring
 roleRef:
   kind: Role

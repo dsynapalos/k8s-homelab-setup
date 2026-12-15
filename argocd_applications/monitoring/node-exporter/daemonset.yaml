@@ -17,12 +17,19 @@ spec:
         app.kubernetes.io/component: exporter
         app.kubernetes.io/name: node-exporter
     spec:
+      # Host network + PID namespaces so /proc/net and process stats describe
+      # the node itself (in the pod netns node_network_* only sees the veth).
+      # Port 9100 is opened in ufw by roles/setup_os (os_network_config.yaml).
+      hostNetwork: true
+      hostPID: true
+      dnsPolicy: ClusterFirstWithHostNet
       tolerations:
       - operator: Exists
       containers:
       - args:
         - --path.sysfs=/host/sys
         - --path.rootfs=/host/root
+        - --path.udev.data=/host/root/run/udev/data
         - --no-collector.wifi
         - --no-collector.hwmon
         - --collector.filesystem.ignored-mount-points=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/pods/.+)($|/)
@@ -31,6 +38,8 @@ spec:
         image: harbor.k8s.local/dockerhub-cache/prom/node-exporter:v1.10.2
         ports:
           - containerPort: 9100
+            hostPort: 9100
+            name: metrics
             protocol: TCP
         resources:
           limits:

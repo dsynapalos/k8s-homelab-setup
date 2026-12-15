@@ -42,6 +42,11 @@ spec:
           value: "true"
         - name: DCGM_EXPORTER_COLLECTORS
           value: "/etc/dcgm-exporter/dcp-metrics-included.csv"
+        # Observe every GPU through the nvidia runtime instead of allocating
+        # one via the device plugin — a nvidia.com/gpu request would take the
+        # node's only GPU away from real workloads.
+        - name: NVIDIA_VISIBLE_DEVICES
+          value: "all"
         securityContext:
           runAsNonRoot: false
           runAsUser: 0
@@ -53,11 +58,9 @@ spec:
           requests:
             cpu: 10m
             memory: 128Mi
-            nvidia.com/gpu: 1
           limits:
             cpu: 200m
             memory: 500Mi
-            nvidia.com/gpu: 1
         volumeMounts:
         - name: pod-gpu-resources
           mountPath: /var/lib/kubelet/pod-resources

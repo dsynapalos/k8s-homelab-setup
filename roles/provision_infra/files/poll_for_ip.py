@@ -19,6 +19,13 @@ def connect_proxmox():
     user = os.environ.get('PROXMOX_USER')
     password = os.environ.get('PROXMOX_PASSWORD')
     verify_ssl = str2bool(os.environ.get('PROXMOX_VERIFY_SSL', 'false'))
+    # Optional CA bundle (PROXMOX_CA_CERT): verify the Proxmox API certificate
+    # against it instead of skipping TLS verification.
+    _ca_cert = os.environ.get("PROXMOX_CA_CERT", "")
+    if _ca_cert:
+        if not os.path.isfile(_ca_cert):
+            sys.exit(f"PROXMOX_CA_CERT={_ca_cert} does not exist")
+        verify_ssl = _ca_cert
 
     if not all([host, user, password]):
         print('Missing PROXMOX_HOST/PROXMOX_USER/PROXMOX_PASSWORD environment variables', file=sys.stderr)
@@ -31,19 +38,55 @@ def connect_proxmox():
         sys.exit(4)
 
 
+class FatalPollError(Exception):
+    """An error that retrying cannot fix (bad credentials, unknown node/VMID, ...)."""
+
+
+def _is_fatal(exc):
+    """HTTP 4xx (incl. 401/403) from the API is permanent; 5xx/connection errors may be transient.
+
+    Note: Proxmox answers "guest agent is not running" with a 5xx, so it stays retryable.
+    """
+    code = getattr(exc, 'status_code', None)
+    return isinstance(code, int) and 400 <= code < 500
+
+
 def _get_agent_network(node, proxmox, vmid):
-    # Try GET then POST; handle different response formats
     try:
         resp = proxmox.nodes(node).qemu(vmid).agent('network-get-interfaces').get()
-    except Exception:
-        try:
-            resp = proxmox.nodes(node).qemu(vmid).agent('network-get-interfaces').post()
-        except Exception:
-            return None
+    except Exception as e:
+        if _is_fatal(e):
+            raise FatalPollError(f'guest agent query for VM {vmid} on node {node} failed: {e}')
+        # agent not running / not ready yet
+        return None
     # Normalize responses that wrap the result
     if isinstance(resp, dict) and 'result' in resp:
         return resp['result']
     return resp
+
+
+def check_vm(proxmox, node, vmid, grace=60, interval=5):
+    """Fail fast when the VM cannot be polled at all, instead of waiting for the full timeout.
+
+    A VM that was started a moment ago (e.g. by reinstall_vm.py) may still report
+    'stopped' briefly, so a short grace period is allowed before giving up.
+    """
+    deadline = time.time() + grace
+    while True:
+        try:
+            status = proxmox.nodes(node).qemu(vmid).status.current.get()
+        except Exception as e:
+            if _is_fatal(e) or time.time() >= deadline:
+                # Unknown node / VMID, missing permissions or expired credentials
+                raise FatalPollError(f'cannot read status of VM {vmid} on node {node}: {e}')
+            time.sleep(interval)
+            continue
+        if status.get('status') == 'running':
+            return
+        if time.time() >= deadline:
+            raise FatalPollError(f"VM {vmid} on node {node} is '{status.get('status')}', not running; "
+                                 'it will never report an IP address')
+        time.sleep(interval)
 
 
 def _parse_interfaces_for_ipv4(ifaces):
@@ -94,7 +137,11 @@ def fetch_guest_ip(proxmox, node, vmid, timeout=600, interval=60):
             ip = _parse_interfaces_for_ipv4(ifaces)
             if ip:
                 return ip
-        except Exception:
+        except FatalPollError:
+            raise
+        except Exception as e:
+            if _is_fatal(e):
+                raise FatalPollError(str(e))
             # ignore transient errors (agent not ready yet)
             pass
         time.sleep(interval)
@@ -128,7 +175,12 @@ def main():
         sys.exit(3)
 
     proxmox = connect_proxmox()
-    ip = fetch_guest_ip(proxmox, node, vmid, timeout=timeout, interval=interval)
+    try:
+        check_vm(proxmox, node, vmid)
+        ip = fetch_guest_ip(proxmox, node, vmid, timeout=timeout, interval=interval)
+    except FatalPollError as e:
+        print(f'ERROR: {e}', file=sys.stderr)
+        sys.exit(5)
     if ip:
         print(ip)
         sys.exit(0)

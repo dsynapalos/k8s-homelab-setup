@@ -3,6 +3,12 @@
   gather_facts: false
   become: false
   roles:
+    - role: validate_env
+      vars:
+        validate_env_scope: applications
+    # Secrets the app manifests reference (generated once, idempotent)
+    - bootstrap_harbor_secret
+    - bootstrap_oidc_secrets
     - bootstrap_applications
 
 - name: setup Sveltos orchestration

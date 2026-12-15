@@ -2,7 +2,7 @@
 
 ## What This Document Covers
 
-The two persistent storage options available for the cluster. Both are optional, both can coexist, and they serve different use cases. Choose based on whether you have external Ceph infrastructure or want storage to run inside Kubernetes.
+The two persistent storage layers available for the cluster. **Rook-Ceph is required**: Harbor, Keycloak, Matrix, Loki, Alertmanager, Jaeger, Dragonfly and Thanos use the `rook-ceph-block` StorageClass, and Thanos stores its blocks in a Rook object bucket — `validate_env` fails unless `ENABLE_ROOK=true`. The external CephFS CSI driver is an optional add-on that can coexist with Rook (it adds the `cephfs` / `cephfs-retain` StorageClasses).
 
 ![Storage Architecture](../diagrams/storage-architecture.svg)
 
@@ -10,7 +10,7 @@ The two persistent storage options available for the cluster. Both are optional,
 
 | | CephFS CSI | Rook-Ceph |
 |---|-----------|-----------|
-| **Feature flag** | `ENABLE_CEPH=true` | `ENABLE_ROOK=true` |
+| **Feature flag** | `ENABLE_CEPH=true` (optional add-on) | `ENABLE_ROOK=true` (required) |
 | **Ceph runs** | Outside the cluster (external) | Inside the cluster (in-cluster) |
 | **Requires** | Existing Ceph infrastructure | Raw block devices on Proxmox host |
 | **Storage types** | CephFS (filesystem only) | Block (RBD), Filesystem (CephFS), Object (S3) |
@@ -110,7 +110,7 @@ If you don't have external Ceph infrastructure and want a fully self-contained s
 | Setting | Value | Purpose |
 |---------|-------|----------|
 | `CSI_PROVISIONER_REPLICAS` | `"1"` | Single-replica CSI for small clusters |
-| `ROOK_ENABLE_DISCOVERY_DAEMON` | `"true"` | Auto-detects raw block devices on worker nodes |
+| `ROOK_ENABLE_DISCOVERY_DAEMON` | `"false"` | Discovery daemon off — OSDs come from the CephCluster `deviceFilter`, and the `rook-discover` DaemonSet has no role-taint tolerations |
 | `CSI_ENABLE_CEPHFS_SNAPSHOTTER` | `"true"` | Enables CephFS volume snapshots |
 | `CSI_ENABLE_RBD_SNAPSHOTTER` | `"true"` | Enables RBD (block) volume snapshots |
 | `ROOK_CSI_ENABLE_HOST_NETWORK` | `"false"` | Disables host networking for test clusters |
@@ -148,19 +148,22 @@ osd_pool_default_min_size = 1
 
 ### Secondary Disk Provisioning
 
-Before Rook can use storage, physical disks on the Proxmox host need to become virtual disks inside infra-role worker VMs. The `setup_localhost` role handles this automatically:
+Before Rook can use storage, physical disks on the Proxmox host need to become virtual disks inside infra-role worker VMs. The `setup_localhost` role handles this automatically (only when `ENABLE_ROOK=true`, for each Proxmox cluster in turn — `setup_storage_for_cluster.yaml` resets its per-cluster facts at the start of every iteration, so one host's disks never leak into another host's spec):
 
-1. **Discovery**: `discover_storage.py` queries the Proxmox API for each disk's `used` field:
-   - Disks with no `used` field = available raw disks
-   - Disks with `used` containing `LVM`, `pve`, `BIOS`, or `mounted` = OS/system disks, skipped
-   - Output includes device path, size, model, serial, type, and GPT flag
-2. **Pool creation**: `setup_secondary_storage.py` creates LVM thin pools:
-   - Naming: `vm-storage-1` (VG: `vg-secondary-1`), `vm-storage-2` (VG: `vg-secondary-2`), etc.
+1. **Discovery**: `discover_storage.py` classifies disks by LVM volume-group membership (`GET nodes/<node>/disks/lvm`), not by the `used` field:
+   - The disk backing the `pve` VG = OS disk (never touched)
+   - Disks whose PV belongs to `<PROXMOX_SECONDARY_VG>-N` (default `vg-secondary-N`) = **existing** secondary disks from an earlier run; they keep index `N`
+   - Blank disks (no `used` value) = **new** secondary disks; they get the next free indices after every index already taken by a secondary VG or a `<PROXMOX_SECONDARY_STORAGE>-N` pool
+   - Every other in-use disk (other VGs, ZFS, mounted, …) is left alone
+   - Each disk entry carries `index`, `existing`, `vg_name`, `storage_name`, plus device path, size, model, serial, type. Failing to list disks, VGs or storage pools is fatal (instead of silently reporting no disks)
+   - Because existing disks keep their index, a re-run reports the same secondary disks — and the same per-node spec — as the first run
+2. **Pool creation**: `setup_secondary_storage.py` receives `SECONDARY_DISKS` as `index:device` entries and creates LVM thin pools for disks that are not set up yet:
+   - Naming: `vm-storage-<N>` (VG: `vg-secondary-<N>`) using the disk's index
    - Each physical disk becomes one storage pool (1:1 mapping)
    - Registered in Proxmox with `content: images,rootdir` (VM disks + containers)
    - Restricted to the specific Proxmox node
-   - Waits for async Proxmox UPID task completion before proceeding
-3. **Allocation**: `calculate_disk_allocation.yaml` divides capacity equally among infra-role worker nodes (nodes with `role: infra` label)
+   - Waits for async Proxmox UPID task completion (`OK` or `WARNINGS: n` = success); an "already exists" error only counts as success when the API confirms the pool/storage really exists
+3. **Allocation**: `setup_storage_for_cluster.yaml` divides each secondary pool equally among the infra-role worker nodes on that Proxmox cluster (nodes with `role: infra` label) and builds the per-node spec `<storage_name>:<GiB per node>,...` (e.g. `vm-storage-1:500,vm-storage-3:149`)
 4. **Attachment**: Virtual disks are only attached to infra-role VMs during provisioning (the `provision_infra` role checks `labels.role == 'infra'`). They appear as `/dev/sdb`, `/dev/sdc`, etc. inside VMs (matching Rook's `deviceFilter: "^sd[b-z]"`)
 
 **Example allocations**:
@@ -180,7 +183,7 @@ Before Rook can use storage, physical disks on the Proxmox host need to become v
 
 All StorageClasses support volume expansion. Block uses ext4 filesystem with Delete reclaim policy.
 
-**Multi-node/production scaling**: The repo includes a `storageclass-rbd.yaml` for future multi-node use with separate device classes — NVMe (`nvme-primary`, no compression) and SATA SSD (`ssd-backup`, aggressive compression), both with `size: 2` and `failureDomain: host`.
+**Multi-node/production scaling**: Separate device classes (e.g. NVMe vs. SATA SSD pools) are not configured; `rook-ceph-block` (`blockpool.yaml`) is the only RBD StorageClass.
 
 ### Cluster Health
 
@@ -199,7 +202,7 @@ kubectl exec -n rook-ceph deploy/rook-ceph-tools -- ceph status
 
 ### Cleanup for Re-provisioning
 
-When you destroy the cluster and want to start fresh, the physical disks retain LVM signatures that prevent discovery on the next run. Run this on the Proxmox host:
+When you destroy the cluster and want to start fresh, `cleanup-clusters.py` removes the secondary storage. It only touches VGs whose name exactly matches `^<PROXMOX_SECONDARY_VG>-[0-9]+$` with a `/dev/` PV (so e.g. `vg-secondary-backup` or `pve` are never removed), fails if a storage pool cannot be removed before tearing down the LVM under it, and wipes the disk signatures. To do it by hand on the Proxmox host:
 
 ```bash
 # Remove Proxmox storage registrations
@@ -214,19 +217,18 @@ pvremove -y /dev/nvme0n1; pvremove -y /dev/sda    # Adjust device paths
 wipefs -a /dev/nvme0n1; wipefs -a /dev/sda
 ```
 
-Or use `cleanup-clusters.py`, which automates this entire process.
+Leftover `vg-secondary-N` VGs are not an obstacle to re-provisioning: discovery recognises them as existing secondary disks and re-uses them.
 
 ---
 
 ## Migrating Between Options
 
-Both CephFS CSI and Rook-Ceph can coexist (they create different StorageClasses). To migrate:
+Both CephFS CSI and Rook-Ceph can coexist (they create different StorageClasses), and Rook is always present. To move a workload from CephFS to Rook:
 
-1. Deploy Rook-Ceph alongside existing CephFS CSI
-2. Create new PVCs using Rook StorageClasses
-3. Copy data from old PVCs to new ones
-4. Update workload manifests to reference new PVCs
-5. Disable `ENABLE_CEPH` and remove the CSI driver
+1. Create new PVCs using Rook StorageClasses
+2. Copy data from old PVCs to new ones
+3. Update workload manifests to reference new PVCs
+4. Optionally disable `ENABLE_CEPH` and remove the CSI driver
 
 ## Integration Points
 
@@ -236,6 +238,8 @@ Both CephFS CSI and Rook-Ceph can coexist (they create different StorageClasses)
 | [Rook Cluster](../applications/storage/rook-cluster.md) | Defines storage pools, OSDs, and StorageClasses |
 | [Matrix](../applications/monitoring/matrix.md) | Uses `rook-ceph-block` for Synapse data |
 | [Thanos](../applications/monitoring/thanos.md) | Uses `rook-ceph-block` for local data + `rook-ceph-bucket` for S3 |
+| [Loki](../applications/monitoring/loki.md) | Uses `rook-ceph-block` (StatefulSet volumeClaimTemplate, 20Gi) for chunks and index |
+| [Alertmanager](../applications/monitoring/alertmanager.md) | Uses `rook-ceph-block` (1Gi PVC) for silences and the notification log |
 
 ## Troubleshooting
 
@@ -306,6 +310,10 @@ kubectl get pods -n rook-ceph -l app=rook-ceph-rgw
 ```
 
 **OSD not starting**: Check `lsblk` on the worker node — disks must match the `deviceFilter: "^sd[b-z]"` pattern. If disks have leftover LVM signatures, clean them on the Proxmox host (see Cleanup for Re-provisioning above).
+
+**Infra VM created without a Rook disk**: Check the "Display allocation" output of the `setup_localhost` play — it prints each Proxmox cluster's per-node spec. An empty spec means discovery found neither a blank disk nor an existing `<PROXMOX_SECONDARY_VG>-N` VG on that host; disks in any other VG are deliberately ignored. Secondary storage is only set up when `ENABLE_ROOK=true`.
+
+**Discovery fails instead of reporting no disks**: listing disks, VGs or storage pools on the Proxmox API now aborts the run (check API connectivity and the user's permissions) rather than continuing without secondary storage.
 
 **CephCluster stuck in "Creating"**: Initial OSD creation takes 5–10 minutes. Check operator logs for progress. If stuck longer, look for device discovery issues.
 

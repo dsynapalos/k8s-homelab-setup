@@ -15,6 +15,9 @@ spec:
     additionalFormats:
       jks:
         key: truststore.jks
+        # trust-manager's webhook defaults this; stating it keeps ArgoCD in sync.
+        # Not a secret: it only protects the integrity of a public CA truststore.
+        password: changeit
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: argocd

@@ -35,7 +35,8 @@ The automation implements a fully idempotent system for Git repository authentic
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ 1. Check: does argocd-ssh-public-key ConfigMap exist?        │
+│ 1. Check: do the argocd-ssh-public-key ConfigMap AND the     │
+│    argocd-repo-ssh-key Secret both exist?                    │
 └──────────────────┬───────────────────────────────────────────┘
                    │
           ┌────────┴─────────┐
@@ -48,8 +49,8 @@ The automation implements a fully idempotent system for Git repository authentic
 └────────┬─────────┘  └──────────┬───────────┘
          │                       │
          │            ┌──────────▼────────────┐
-         │            │ Store public key in   │
-         │            │ ConfigMap for reuse   │
+         │            │ Create Secret (key),  │
+         │            │ then ConfigMap (pub)  │
          │            └──────────┬────────────┘
          └───────────────────────┘
                      │
@@ -65,17 +66,15 @@ The automation implements a fully idempotent system for Git repository authentic
          │    POST new key only if not already registered │
          └───────────┬────────────────────────────────────┘
                      │
-         ┌───────────▼────────────────────────────────────┐
-         │ 4. Create argocd-repo-ssh-key Secret           │
-         │    Labeled for ArgoCD auto-discovery           │
-         └────────────────────────────────────────────────┘
 ```
+
+The `argocd-repo-ssh-key` Secret (labelled `argocd.argoproj.io/secret-type: repository` for ArgoCD auto-discovery) is written in the NO branch *before* the ConfigMap, so the ConfigMap's presence marks a complete key pair. If either is missing (e.g. a run failed between the two), a new pair is generated and registered.
 
 **Why a ConfigMap for the public key?** Public keys aren't secrets — storing them in a ConfigMap lets the automation check on every run whether a key already exists without touching any sensitive data. The private key lives in a Kubernetes Secret with `no_log: true`.
 
 **Key generation implementation**: Uses the `community.crypto.openssh_keypair` module with `force: false` (only generates if missing). Keys are temporarily written to `/tmp/argocd` (private) and `/tmp/argocd.pub` (public), then stored in Kubernetes resources and cleaned up.
 
-**Task file separation**: The role's `main.yaml` orchestrates the flow and conditionally includes `manage_ssh_keys.yaml` (key generation + ConfigMap/Secret creation) only when the ConfigMap doesn't already exist.
+**Task file separation**: The role's `main.yaml` orchestrates the flow and conditionally includes `manage_ssh_keys.yaml` (key generation + Secret/ConfigMap creation) only when the ConfigMap or the Secret is missing. The GitLab API calls carry `REPOSITORY_TOKEN` in a header and run with `no_log: true`.
 
 **Why check existing keys?** GitLab's deploy key API doesn't deduplicate by content. Without checking existing keys before registration, every run would create a duplicate deploy key. The automation queries existing keys via the API and compares key content to avoid duplicates.
 
@@ -94,7 +93,8 @@ The automation auto-detects the Git provider from the SSH URL:
 | Resource | Namespace | Purpose |
 |----------|-----------|---------|
 | ConfigMap `argocd-ssh-public-key` | argocd | Stores public key for idempotent re-runs |
-| Secret `argocd-repo-ssh-key` | argocd | Private key with `stringData` (type: git, url, sshPrivateKey), labeled `argocd.argoproj.io/secret-type: repository` for ArgoCD auto-discovery |
+| Secret `argocd-repo-ssh-key` | argocd | Private key in `data:` (base64: type: git, url, sshPrivateKey), labeled `argocd.argoproj.io/secret-type: repository` for ArgoCD auto-discovery |
+| Secret `argocd-oidc-keycloak` | argocd | Keycloak OIDC client secret (created by `bootstrap_oidc_secrets`, label `app.kubernetes.io/part-of: argocd`), referenced from `argocd-cm` — see [ArgoCD OIDC](../applications/security/argocd-oidc.md) |
 | AppProject `homelab` | argocd | Permissive project for all applications |
 
 ## Application Deployment Flow
@@ -104,13 +104,24 @@ Applications are deployed through a **three-tier app-of-app-of-apps** pattern th
 ### How It Works
 
 1. The `bootstrap_applications` role applies a single parent manifest (`cluster-apps_manifest.yaml`) to the cluster
-2. This creates the **first-order** Application (`cluster-apps`) which reads `argocd_applications/cluster-apps/` with `directory.recurse: false`
-3. ArgoCD discovers two **second-order** Applications inside that directory: `cluster-infra` (sync wave 1) and `cluster-platform` (sync wave 4)
+2. This creates the **first-order** Application (`cluster-apps`) which renders `argocd_applications/cluster-apps/` as a **Kustomize** source (`kustomization.yaml` lists `infra.yaml` and `platform.yaml`)
+3. That yields two **second-order** Applications: `cluster-infra` (sync wave 1) and `cluster-platform` (sync wave 4)
 4. Each second-order Application points to a subdirectory containing **third-order** Application manifests — the actual apps
 5. Sync waves at the second order ensure all infra apps are Healthy before any platform apps begin deploying
 6. Within the infra tier, sync waves on individual apps enforce fine-grained ordering (cert-manager before Harbor before Keycloak)
 
-**Implementation detail**: The role uses `kubernetes.core.k8s` with `definition: "{{ lookup('file', item) }}"` and iterates via `loop: "{{ lookup('fileglob', role_path + '/files/*_manifest.yaml', wantlist=True) }}"`. Currently there is only one manifest (`cluster-apps_manifest.yaml`), but the glob pattern keeps the role extensible.
+**Implementation detail**: The role uses `kubernetes.core.k8s` (server-side apply) with the parent manifest from `lookup('file', item) | from_yaml`, iterating via `loop: "{{ lookup('fileglob', role_path + '/files/*_manifest.yaml', wantlist=True) }}"`. Before applying, it sets `spec.source.targetRevision` to `ARGOCD_TARGET_REVISION` and `spec.source.kustomize.patches`. Currently there is only one manifest (`cluster-apps_manifest.yaml`), but the glob pattern keeps the role extensible.
+
+### Feature-Flagged Applications
+
+The tier Applications are plain directory sources, so every `*.yaml` in `cluster-apps/infra/` and `cluster-apps/platform/` would be deployed. To honour feature flags without breaking sync-wave ordering, `bootstrap_applications` adds a JSON6902 kustomize patch to `cluster-apps` per tier that sets `spec.source.directory.exclude` on the tier Application:
+
+| Excluded file | Tier | When |
+|---------------|------|------|
+| `dragonfly.yaml` | `cluster-infra` | `ENABLE_DRAGONFLY != true` |
+| `dcgm-exporter.yaml` | `cluster-platform` | `ENABLE_CUDA != true` |
+
+One file renders as `exclude: dragonfly.yaml`, several as `exclude: '{a.yaml,b.yaml}'`. With no exclusions the patch list is empty. Turning a flag off on a running cluster makes the tier prune that Application. The branch-override path applies the same excludes and skips the excluded child CRs. Rook is not feature-flagged here: it is required (`validate_env` enforces `ENABLE_ROOK=true`).
 
 ### Application Health Check
 
@@ -148,21 +159,22 @@ Applications are organized into two tiers based on which node role they target. 
 ```
 argocd_applications/
 ├── cluster-apps/                          ← App-of-app-of-apps hierarchy
+│   ├── kustomization.yaml                 ← renders infra.yaml + platform.yaml for cluster-apps
 │   ├── infra.yaml                         ← 2nd order: sync wave 1 (cluster-infra)
 │   ├── infra/                             ← 3rd order: infra apps (tolerate role=infra)
 │   │   ├── cert-manager.yaml              (wave 1)
 │   │   ├── trust-manager.yaml             (wave 1)
 │   │   ├── cloudnative-pg.yaml            (wave 1)
-│   │   ├── rook-ceph-operator.yaml        (wave 1, conditional: ENABLE_ROOK)
-│   │   ├── rook-ceph-cluster.yaml         (wave 1, conditional: ENABLE_ROOK)
-│   │   ├── dragonfly.yaml                 (wave 2, conditional: ENABLE_DRAGONFLY)
+│   │   ├── rook-ceph-operator.yaml        (wave 1, also applied directly by bootstrap_rook_ceph)
+│   │   ├── rook-ceph-cluster.yaml         (wave 1, also applied directly by bootstrap_rook_ceph)
+│   │   ├── dragonfly.yaml                 (wave 1, excluded unless ENABLE_DRAGONFLY=true)
 │   │   ├── harbor.yaml                    (wave 2)
 │   │   ├── keycloak.yaml                  (wave 3)
 │   │   └── argocd-oidc.yaml               (wave 3)
 │   ├── platform.yaml                      ← 2nd order: sync wave 4 (cluster-platform)
 │   └── platform/                          ← 3rd order: platform apps (tolerate role=platform, no waves)
 │       ├── alertmanager.yaml
-│       ├── dcgm-exporter.yaml
+│       ├── dcgm-exporter.yaml             (excluded unless ENABLE_CUDA=true)
 │       ├── grafana.yaml
 │       ├── jaeger.yaml
 │       ├── kube-state-metrics.yaml
@@ -211,7 +223,7 @@ The three-tier structure enforces dependencies through sync waves at two levels:
 
 | Wave | Applications | Why This Order |
 |------|-------------|----------------|
-| 1 | cert-manager, trust-manager, CloudNativePG, rook-ceph-operator, rook-ceph-cluster | Infrastructure CRDs + operators must exist before dependents |
+| 1 | cert-manager, trust-manager, CloudNativePG, rook-ceph-operator, rook-ceph-cluster, Dragonfly (`ENABLE_DRAGONFLY`) | Infrastructure CRDs + operators must exist before dependents |
 | 2 | Harbor | Registry + proxy cache — must be operational before apps pulling from `harbor.k8s.local` |
 | 3 | Keycloak, ArgoCD OIDC | Identity provider after Harbor (image pulled from cache). OIDC patches `argocd-cm` + `argocd-rbac-cm` |
 
@@ -312,14 +324,19 @@ kubectl get secret argocd-repo-ssh-key -n argocd
 - **TODO: Remove the workaround patch after upgrading to ArgoCD >= v3.4.0**
 - Immediate recovery: `kubectl delete pod -n argocd -l app.kubernetes.io/name=argocd-repo-server`
 
+**Feature-flagged app deployed (or missing) unexpectedly**:
+- Check the excludes the parent rendered: `kubectl get application cluster-infra -n argocd -o jsonpath='{.spec.source.directory}'` (same for `cluster-platform`)
+- Check the patches on the parent: `kubectl get application cluster-apps -n argocd -o jsonpath='{.spec.source.kustomize.patches}'`
+- Flags must be exactly `true`; re-run `setup-applications.py` after changing them
+
 **Application out of sync**:
 - Check ArgoCD UI at `https://argocd.k8s.local`
 - Force sync from the UI, or delete the application and re-run `setup-applications.py`
 - Check for manifest errors in the application events tab
 
 **SSH deploy key not registered**:
-- Check ConfigMap exists: `kubectl get configmap argocd-ssh-public-key -n argocd`
-- Delete ConfigMap to force regeneration: `kubectl delete configmap argocd-ssh-public-key -n argocd`
+- Check ConfigMap and Secret exist: `kubectl get configmap argocd-ssh-public-key -n argocd`, `kubectl get secret argocd-repo-ssh-key -n argocd`
+- Delete the ConfigMap (or the Secret) to force regeneration: `kubectl delete configmap argocd-ssh-public-key -n argocd`
 - Re-run `setup-clusters.py` to regenerate and re-register
 
 **Repository not accessible**:

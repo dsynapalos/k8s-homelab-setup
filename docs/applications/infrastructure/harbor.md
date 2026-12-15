@@ -23,6 +23,12 @@ Harbor is a CNCF-graduated container registry that acts as a **pull-through prox
 - **FQDN**: `harbor.k8s.local`
 - **Internal TLS**: Disabled (single-replica homelab, ingress handles TLS termination)
 
+### Internal Secrets and Updates
+
+Harbor's internal secrets (core, CSRF key, jobservice, registry HTTP secret) and the token-service signing key pair come from Secrets that Ansible (`bootstrap_harbor_secret`) generates once: `harbor-internal-secrets` and `harbor-core-token` (type `kubernetes.io/tls`). The core → registry basic-auth credentials are generated too: `harbor-registry-credentials` holds a random `REGISTRY_PASSWD` and the matching bcrypt `REGISTRY_HTPASSWD` line (hashed on the control machine with the `bcrypt` package from `requirements.txt`), replacing the chart's public default password. Without them the chart generates new random values **on every render**, and ArgoCD re-renders whenever its manifest cache is lost (repo-server or Redis restart, hard refresh). Every such render rotated the secrets and rolled Harbor.
+
+`updateStrategy.type: Recreate` stops the old registry and jobservice pods before starting new ones: both use `ReadWriteOnce` volumes, so a rolling update would leave the new pod waiting forever for the volume (`Waiting for detach … already used by pod`).
+
 ### Proxy Cache Projects
 
 Created automatically by the bootstrap Job after Harbor is up:
@@ -117,15 +123,17 @@ Each proxy cache project has a 90-day retention policy: tags that haven't been p
 
 ### CRI-O Registry Mirrors
 
-The `distribute_pki` Ansible role configures CRI-O on all nodes to use Harbor as a mirror for all upstream registries. This is configured at `/etc/containers/registries.conf.d/harbor-mirror.conf` and catches any images not explicitly rewritten in manifests (e.g., kubeadm system images).
+When `ENABLE_DRAGONFLY=true`, the `distribute_pki` Ansible role configures CRI-O on all nodes to use Harbor (through the local Dragonfly proxy `127.0.0.1:4001`) as a mirror for all upstream registries. This is configured at `/etc/containers/registries.conf.d/harbor-mirror.conf` and catches any images not explicitly rewritten in manifests (e.g., kubeadm system images). With `ENABLE_DRAGONFLY=false` the file is removed and only images whose manifests reference `harbor.k8s.local/...` go through Harbor.
 
 When Harbor is unavailable (e.g., during initial bootstrap before Harbor deploys), CRI-O falls back to pulling directly from the upstream registry.
 
+**Harbor's own images bypass the mirrors**: `docker.io/goharbor/*` has its own registries.conf entry without mirrors, so it is pulled straight from Docker Hub. Vulnerability scanning is unaffected: like every image not referenced as `harbor.k8s.local/...`, the Harbor images are imported into `cluster-images` by the artifact indexer and scanned there. Otherwise a Harbor restart deadlocks: Dragonfly still answers, its back-to-source fetch from the stopped Harbor returns 502, and CRI-O does not fall back to upstream once a mirror has served the manifest.
+
 ### Authentication
 
-- **OIDC (primary)**: Keycloak is the sole human auth method, pre-configured at deploy time via `CONFIG_OVERWRITE_JSON` in the Harbor core container — no manual admin login needed
+- **OIDC (primary)**: Keycloak is the sole human auth method, pre-configured at deploy time via `CONFIG_OVERWRITE_JSON` in the Harbor core container — no manual admin login needed. The env var is read from the `harbor-oidc-config` Secret (key `CONFIG_OVERWRITE_JSON`), which Ansible (`bootstrap_oidc_secrets`) generates because the JSON embeds the client secret; the non-secret settings below therefore live in that role, not in `cluster-apps/infra/harbor.yaml`
   - Client ID: `harbor` (registered in `homelab-realm.json`)
-  - Client secret: `harbor-keycloak-secret`
+  - Client secret: random, generated once by Ansible (same value as `HARBOR_OIDC_CLIENT_SECRET` in `security/keycloak-oidc-clients`)
   - Admin group: `cluster-admins` (Keycloak realm role → Harbor admin privilege)
   - Auto-onboard: enabled
   - Username claim: `preferred_username`
@@ -149,7 +157,7 @@ Both the instance registration and policy creation are idempotent (check-before-
 ## Integration Points
 
 - **cert-manager**: Issues TLS certificate via `homelab-ca-issuer` ClusterIssuer
-- **trust-manager**: `homelab-ca-bundle` ConfigMap provides CA trust for pods communicating with Harbor
+- **trust-manager**: `homelab-ca-bundle` ConfigMap provides CA trust for pods communicating with Harbor — the bootstrap Job and artifact indexer CronJob point `CURL_CA_BUNDLE` at it and verify Harbor's TLS certificate (no `curl -k`)
 - **Rook-Ceph**: `rook-ceph-block` StorageClass for all persistent volumes
 - **Keycloak**: OIDC authentication (client registered in homelab realm)
 - **CRI-O**: Registry mirror configuration on all nodes
@@ -176,6 +184,10 @@ kubectl get certificate -n harbor
 kubectl get pvc -n harbor
 ```
 
+### Registry/jobservice stuck in ContainerCreating after a rollout
+
+`FailedAttachVolume … Volume is already used by pod(s) harbor-registry-…` means a rolling update started the new pod while the old one still held its `ReadWriteOnce` volume. The Harbor values set `updateStrategy.type: Recreate` to prevent this; if it still happens (e.g. on a cluster deployed before that change), delete the old pod (`kubectl delete pod -n harbor <old harbor-registry-… pod>`) so the volume can detach. If Harbor keeps rolling without any manifest change, check that `harbor-internal-secrets`, `harbor-core-token` and `harbor-registry-credentials` exist in the `harbor` namespace (`python3 setup-applications.py` recreates them).
+
 ### Images not pulling through proxy cache
 
 ```bash
@@ -201,9 +213,14 @@ curl -sk https://keycloak.k8s.local/realms/homelab/.well-known/openid-configurat
 HARBOR_PW=$(kubectl get secret harbor-admin-password -n harbor -o jsonpath='{.data.HARBOR_ADMIN_PASSWORD}' | base64 -d)
 curl -sk -u "admin:$HARBOR_PW" https://harbor.k8s.local/api/v2.0/configurations | jq '{auth_mode, oidc_endpoint, oidc_client_id, oidc_admin_group}'
 
-# Note: CONFIG_OVERWRITE_JSON is immutable at runtime — changes require
-# updating the Helm values and restarting the core pod.
+# Note: CONFIG_OVERWRITE_JSON is immutable at runtime — it comes from the
+# harbor-oidc-config Secret (generated by roles/bootstrap_oidc_secrets).
+# Changes require updating that role, re-running setup-applications.py and
+# restarting the core pod.
+kubectl get secret harbor-oidc-config -n harbor -o jsonpath='{.data.CONFIG_OVERWRITE_JSON}' | base64 -d | jq 'del(.oidc_client_secret)'
 ```
+
+**Core pod in `CreateContainerConfigError`**: the `harbor-oidc-config` Secret is missing — run `python3 setup-applications.py` (or `setup-clusters.py`) so Ansible creates it.
 
 ### Bootstrap Job failed
 
@@ -213,7 +230,10 @@ kubectl logs job/harbor-bootstrap -n harbor
 
 # Common issues:
 # - Harbor not ready yet → Job retries automatically
-# - CA trust issue → Check homelab-ca-bundle ConfigMap in harbor namespace
+# - CA trust issue → Check homelab-ca-bundle ConfigMap in harbor namespace.
+#   The bootstrap Job and the artifact indexer verify Harbor's TLS via
+#   CURL_CA_BUNDLE=/etc/ssl/certs/homelab/ca-certificates.crt (no curl -k),
+#   so a missing/stale bundle now fails with "SSL certificate problem"
 # - Admin password Secret missing → Verify bootstrap_harbor_secret role ran
 # - Registry endpoint 400 → Wrong adapter type (must use docker-hub, quay, etc.)
 # - Image pull error on bootstrap pod → Must use direct upstream image,

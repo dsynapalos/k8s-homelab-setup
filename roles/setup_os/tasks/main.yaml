@@ -12,4 +12,6 @@
   when: ENABLE_CEPH | bool
 
 - include_tasks: configure_cuda.yaml
-  when: labels.compute is defined and labels.compute == 'cuda'
+  when:
+    - lookup('env', 'ENABLE_CUDA') == 'true'
+    - labels.compute | default('') == 'cuda'

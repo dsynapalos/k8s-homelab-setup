@@ -2,8 +2,8 @@
 #
 # Runs on the platform gateway DaemonSet. Each gateway pod independently
 # scrapes the API server. With multiple gateway pods, this produces
-# duplicate metrics — Thanos deduplicates at query time using the
-# replica external label.
+# duplicate metrics — each pod stamps its name as prometheus_replica, and
+# Thanos Query deduplicates on that label (--query.replica-label).
 #
 # Uses a named Prometheus receiver instance (prometheus/apiserver) so
 # it merges cleanly alongside any other prometheus receivers.
@@ -41,6 +41,7 @@ exporters:
       insecure: true
     external_labels:
       cluster: homelab
+      prometheus_replica: ${env:K8S_POD_NAME}
     retry_on_failure:
       enabled: false
 

@@ -6,14 +6,14 @@ NVIDIA DCGM (Data Center GPU Manager) Exporter collects GPU hardware metrics and
 
 ## Why It's Here
 
-When `ENABLE_CUDA=true`, GPUs are passed through to worker VMs for compute workloads. Without DCGM Exporter, you'd have no visibility into whether the GPU is being used efficiently, overheating, or experiencing errors. This is the only way to get GPU metrics into the Prometheus/Grafana stack.
+When `ENABLE_CUDA=true`, GPUs are passed through to worker VMs for compute workloads (with `ENABLE_CUDA=false`, `bootstrap_applications` excludes `dcgm-exporter.yaml` from the platform tier, so the exporter is not deployed). Without DCGM Exporter, you'd have no visibility into whether the GPU is being used efficiently, overheating, or experiencing errors. This is the only way to get GPU metrics into the Prometheus/Grafana stack.
 
 ## How It's Configured
 
 **Deployment**: DaemonSet (`nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-ubuntu22.04`) that runs only on nodes with:
 - `nodeSelector: compute: cuda` — targets GPU nodes
 - `runtimeClassName: nvidia` — required for GPU library injection
-- `nvidia.com/gpu: 1` resource request — must allocate a GPU to read its metrics
+- `NVIDIA_VISIBLE_DEVICES=all` — the nvidia runtime exposes every GPU to the container, so DCGM can read metrics **without** requesting `nvidia.com/gpu`. A GPU request would take the node's only GPU away from real workloads (no time-slicing is configured)
 
 **Security context**: Runs as root with `privileged: true` and `SYS_ADMIN` capability (required for direct GPU access via NVML).
 
@@ -68,7 +68,9 @@ kubectl port-forward -n monitoring svc/prometheus 9090:9090
 # Then check Status → Targets for dcgm-exporter
 ```
 
-**Pod not scheduled**: The DaemonSet requires `nodeSelector: compute: cuda`, `runtimeClassName: nvidia`, and `nvidia.com/gpu: 1`. Ensure the device plugin has registered GPUs on the node: `kubectl describe node <gpu-node> | grep nvidia.com/gpu`.
+**Pod not scheduled**: The DaemonSet requires `nodeSelector: compute: cuda` and `runtimeClassName: nvidia` (the RuntimeClass is created by `bootstrap_nvidia_device_plugin`). It does not request `nvidia.com/gpu`, so it does not wait for — or consume — a device-plugin GPU.
+
+**No GPU metrics / "no NVIDIA devices"**: Check the container sees the GPU through the runtime: `kubectl exec -n monitoring <pod> -- env | grep NVIDIA_VISIBLE_DEVICES` should print `all`, and the pod must use `runtimeClassName: nvidia`.
 
 **Pod CrashLoopBackOff**: Usually means the GPU isn't accessible. Verify `nvidia-smi` works on the node. See [GPU Support — Troubleshooting](../../infrastructure/gpu-support.md#troubleshooting).
 

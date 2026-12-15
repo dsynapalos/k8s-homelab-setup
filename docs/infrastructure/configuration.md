@@ -6,6 +6,18 @@ Reference for all optional features and their environment variables. Every value
 
 ---
 
+## Preflight Validation
+
+Neither the inventory nor the roles provide fallback values: `lookup('env', X)` returns `''` for an unset variable, so a `| default(...)` would never apply. Instead, the first play of `setup_cluster.yaml` (and of `setup_applications.yaml`, with a smaller scope) runs the `validate_env` role, which fails with a single message before anything is provisioned when:
+
+- a required variable is missing or empty — core variables (versions, SSH, `PROXMOX_*` incl. `PROXMOX_STORAGE`, `VM_GATEWAY`, `VM_NAMESERVER`, `ARGOCD_*`, `REPOSITORY_*`) plus the variables of every enabled feature (listed in each section below)
+- a host in `inventory/k8s.yaml` lacks `<HOST>_IP`, `_CPU`, `_MEM_MB` or `_DISK_GB` (e.g. `K8S_NODE_3_IP`), or a Proxmox cluster used by a host lacks `PROXMOX_API_HOST_<n>` / `PROXMOX_NODE_<n>`
+- a feature flag is ambiguous: flags must be exactly `true` or `false` (`True`, `yes`, `1` are rejected, because roles test flags both as `== 'true'` and as `| bool`, which disagree on those values)
+- `ENABLE_ROOK` is not `true` (see [Rook-Ceph](#rook-ceph-storage-in-cluster))
+- `REPOSITORY_SSH_URL` does not match the `repoURL` in the ArgoCD Application CRs — child CRs are read by ArgoCD straight from git, so a fork must update them (the message prints the `git grep | sed` command)
+
+---
+
 ## VM Configuration
 
 ### VM CPU Type
@@ -15,6 +27,15 @@ Reference for all optional features and their environment variables. Every value
 | `VM_CPU_TYPE` | Proxmox CPU emulation type | `host` |
 
 Controls what CPU features are exposed to VMs. Set to `host` to expose the physical CPU's full instruction set (required for Istio Ambient, which needs x86-64-v2). Set to `kvm64` for baseline x86-64 emulation. This variable is also referenced in the Istio section below but affects all VMs regardless of Istio.
+
+### Proxmox Storage and Node Sizing
+
+| Variable | Description | Example |
+|----------|-------------|---------|
+| `PROXMOX_LOCAL_STORAGE` | Proxmox storage holding ISO images — the autoinstall ISO is uploaded here and attached from here | `local` |
+| `PROXMOX_STORAGE` | Proxmox storage for VM OS disks (if it cannot hold disk images, `create_vm.py` falls back only to `local-lvm`, otherwise fails) | `local-lvm` |
+| `PROXMOX_CA_CERT` | *Optional.* PEM bundle used to verify the Proxmox API's TLS certificate. Build it from each host's CA: `scp root@<host>:/etc/pve/pve-root-ca.pem` (concatenate both files for two hosts). Unset means no verification (the previous behaviour). Preflight fails if the file is missing | `~/.config/cluster-setup/pve-root-ca.pem` |
+| `K8S_<HOST>_IP` / `_CPU` / `_MEM_MB` / `_DISK_GB` | One set per host in `inventory/k8s.yaml` (`CONTROL_1`, `CONTROL_2`, `NODE_1` … `NODE_4`) | `K8S_NODE_3_IP=192.168.1.191` |
 
 ---
 
@@ -29,8 +50,8 @@ ArgoCD watches your Git repository and automatically syncs Kubernetes manifests 
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `ARGOCD_VERSION` | ArgoCD version to install | `3.3.0` |
-| `ARGOCD_TARGET_REVISION` | Git branch for all ArgoCD Application CRs (default: `main`) | `main` |
-| `REPOSITORY_SSH_URL` | Git repo SSH URL | `git@gitlab.com:user/repo.git` |
+| `ARGOCD_TARGET_REVISION` | Git branch for all ArgoCD Application CRs (required; normally `main`) | `main` |
+| `REPOSITORY_SSH_URL` | Git repo SSH URL — must match the `repoURL` in the Application CRs | `git@gitlab.com:user/repo.git` |
 | `REPOSITORY_TOKEN` | Personal Access Token with `api` scope | `glpat-xxxxxxxxxxxx` |
 
 ### Setup
@@ -40,10 +61,9 @@ ArgoCD watches your Git repository and automatically syncs Kubernetes manifests 
    - **GitHub**: Settings → Developer settings → Personal access tokens → scope: `repo`
 2. Add the three variables above to your `.env`
 3. The automation will:
-   - Generate a 4096-bit RSA keypair for ArgoCD
-   - Store the public key in a ConfigMap (idempotent — won't regenerate on re-runs)
+   - Generate a 4096-bit RSA keypair for ArgoCD (only when the repository Secret or the public-key ConfigMap is missing)
+   - Create an ArgoCD repository Secret with the private key (`data:` + b64), then store the public key in a ConfigMap — written last, so it marks a complete key pair
    - Register it as a read-only deploy key on GitLab (auto-detected from URL)
-   - Create an ArgoCD repository Secret with the private key
 
 For the SSH key management architecture, see [GitOps](../cicd/gitops.md).
 
@@ -60,7 +80,7 @@ python3 setup-applications.py
 ```
 
 **How it works**:
-- The `bootstrap_applications` role substitutes `targetRevision: main` → `targetRevision: <your-branch>` on the parent manifest, tier CRs, and all individual Application CRs before applying them
+- The `bootstrap_applications` role substitutes `targetRevision: main` → `targetRevision: <your-branch>` on the parent manifest, tier CRs, and all individual Application CRs before applying them (feature-flag excludes are kept, and excluded child CRs are not applied)
 - The `bootstrap_sveltos` role does the same substitution when creating ConfigMaps from Application CRs
 - The parent and tier Application CRs include `ignoreDifferences` with `RespectIgnoreDifferences` so ArgoCD won't revert the overridden `targetRevision` during auto-sync
 - Helm chart version references (e.g., `1.18.2`, `v0.20.3`) are unaffected — only `targetRevision: main` is replaced
@@ -79,12 +99,12 @@ Connects the cluster to an existing external Ceph cluster via the CephFS CSI dri
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `ENABLE_CEPH` | Feature flag | `true` |
-| `CEPH_CSI_VERSION` | CSI driver version (default: `3.12.2`) | `3.15.0` |
+| `CEPH_CSI_VERSION` | CSI driver version | `3.15.0` |
 | `CEPH_FSID` | Ceph cluster FSID (`ceph fsid`) | `a1b2c3d4-...` |
 | `CEPH_MONITOR` | Monitor address | `192.168.1.100:6789` |
-| `CEPH_FS_NAME` | CephFS filesystem name (default: `cephfs`) | `cephfs` |
-| `CEPH_FS_POOL` | CephFS data pool name (default: `cephfs_data`) | `cephfs_data` |
-| `CEPH_K8S_USER` | Kubernetes client name, plain text (default: `kubernetes`) | `kubernetes` |
+| `CEPH_FS_NAME` | CephFS filesystem name | `cephfs` |
+| `CEPH_FS_POOL` | CephFS data pool name | `cephfs_data` |
+| `CEPH_K8S_USER` | Kubernetes client name, plain text | `kubernetes` |
 | `CEPH_K8S_KEY` | Client key (already base64-encoded) | `AQB...==` |
 | `CEPH_ADMIN_KEY` | Admin key (already base64-encoded) | `AQA...==` |
 
@@ -105,7 +125,9 @@ Connects the cluster to an existing external Ceph cluster via the CephFS CSI dri
    - Monitor: `ceph mon dump` → `CEPH_MONITOR`
    - Client key: `ceph auth get-key client.kubernetes | base64 -w 0` → `CEPH_K8S_KEY`
    - Admin key: `ceph auth get-key client.admin | base64 -w 0` → `CEPH_ADMIN_KEY`
-5. Set `ENABLE_CEPH=true` and the variables above in `.env`
+5. Set `ENABLE_CEPH=true` and the variables above in `.env` (all are required when the flag is on — `validate_env` checks them)
+
+External CephFS is an **add-on** to Rook-Ceph, not a replacement: the platform's block and object storage come from Rook.
 
 The automation installs `ceph-common` on all nodes, loads the kernel module, deploys the CSI driver via Helm, and creates StorageClasses `cephfs` (default, Delete) and `cephfs-retain` (Retain).
 
@@ -119,11 +141,13 @@ For storage architecture details, see [Storage](storage.md).
 
 Runs a full Ceph cluster inside Kubernetes using raw block devices on infra-role worker VMs. No external storage infrastructure needed — Rook discovers attached disks and turns them into block, filesystem, and object storage.
 
+**Rook-Ceph is required.** Harbor, Keycloak, Matrix, Loki, Alertmanager, Jaeger, Dragonfly and Thanos use the `rook-ceph-block` StorageClass, and Thanos stores its blocks in a Rook object bucket (`rook-ceph-bucket` ObjectBucketClaim). `validate_env` therefore fails unless `ENABLE_ROOK=true`.
+
 ### Environment Variables
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `ENABLE_ROOK` | Feature flag | `true` |
+| `ENABLE_ROOK` | Feature flag — must be `true` | `true` |
 
 Rook uses the secondary disks automatically provisioned by the `setup_localhost` role. Disks are only attached to workers with `role: infra` — platform-role nodes do not receive secondary disks. Disks must be raw (no LVM signatures) — the automation handles this on fresh runs, but see [Troubleshooting](troubleshooting.md#rook-ceph) if re-provisioning.
 
@@ -132,8 +156,8 @@ Rook uses the secondary disks automatically provisioned by the `setup_localhost`
 1. Ensure your Proxmox hosts have secondary disks available (beyond the OS disk)
 2. Set `ENABLE_ROOK=true` in `.env`
 3. The automation will:
-   - Discover raw disks on each Proxmox host independently
-   - Create LVM thin pools and attach virtual disks to infra-role worker VMs on the corresponding host
+   - Discover secondary disks on each Proxmox host independently (blank disks are new; disks already in a `<PROXMOX_SECONDARY_VG>-N` VG from an earlier run are recognised as existing)
+   - Create LVM thin pools for new disks and attach virtual disks to infra-role worker VMs on the corresponding host
    - Deploy the Rook operator and CephCluster via ArgoCD (placement targets infra nodes)
    - Create three StorageClasses: `rook-ceph-block`, `rook-cephfs`, `rook-ceph-bucket`
 
@@ -151,8 +175,8 @@ Passes a physical GPU from the Proxmox host through to a worker VM, installs NVI
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `ENABLE_CUDA` | Feature flag | `true` |
-| `GPU_PCI_ADDRESS` | PCI address of GPU on Proxmox host | `0000:01:00` |
+| `ENABLE_CUDA` | Feature flag — gates GPU passthrough, NVIDIA driver install, the device plugin and dcgm-exporter | `true` |
+| `GPU_PCI_ADDRESS` | PCI address of GPU on Proxmox host (required when `ENABLE_CUDA=true`) | `0000:01:00` |
 | `NVIDIA_DEVICE_PLUGIN_VERSION` | Device plugin version | `v0.18.2` |
 
 ### Setup
@@ -164,7 +188,7 @@ Passes a physical GPU from the Proxmox host through to a worker VM, installs NVI
    # Output: 0000:01:00
    ```
 3. Ensure the target node has `compute: cuda` in its labels in `inventory/k8s.yaml`
-4. Set the variables above in `.env`
+4. Set `ENABLE_CUDA=true` and the variables above in `.env` — with `ENABLE_CUDA=false`, `compute: cuda` hosts get no passthrough and no drivers, and the dcgm-exporter Application is excluded
 
 The automation handles everything else: Q35 machine type, PCI passthrough during VM creation, driver selection (second-latest LTS server), Container Toolkit for CRI-O, RuntimeClass `nvidia`, and the device plugin DaemonSet.
 
@@ -258,9 +282,8 @@ Deploys [Dragonfly](https://d7y.io/) as a peer-to-peer layer between CRI-O and H
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `ENABLE_DRAGONFLY` | Feature flag | `true` |
-| `DRAGONFLY_VERSION` | Dragonfly client image tag | `v1.2.11` |
 
-No Helm chart version variable — the Helm chart version (`1.6.14`) and manager/scheduler image tags (`v2.4.2`) are pinned in the ArgoCD Application CR.
+No version variables — the Helm chart version (`1.6.14`) and all image tags are pinned in the ArgoCD Application CR (`argocd_applications/cluster-apps/infra/dragonfly.yaml`).
 
 ### What Changes
 
@@ -268,20 +291,21 @@ When `ENABLE_DRAGONFLY=true`:
 
 - The `bootstrap_pki_secret` role pre-creates the `dragonfly-system` namespace and `dragonfly-ca-cert` Secret (root CA for TLS trust with Harbor)
 - The `distribute_pki` role configures CRI-O registry mirrors to route pulls through `127.0.0.1:4001` (the local Dragonfly client)
+- The `bootstrap_applications` role leaves `dragonfly.yaml` in the infra tier (it is excluded via a kustomize patch otherwise)
 - The `bootstrap_sveltos` role (if Sveltos is enabled) includes the Dragonfly ClusterProfile with `dependsOn: [cert-manager, trust-manager, rook-ceph-cluster]`
 - The Harbor bootstrap Job registers Dragonfly as a preheat provider and creates event-based preheat policies on all proxy cache projects
 
 When `ENABLE_DRAGONFLY=false` (default):
 
-- No Dragonfly components are deployed
-- CRI-O mirrors still route through Harbor proxy cache (without Dragonfly P2P)
+- No Dragonfly components are deployed: the `dragonfly` Application is excluded from the infra tier (`spec.source.directory.exclude`) and its Sveltos profile is not applied
+- The CRI-O mirror file is removed, so nodes pull directly from upstream registries (pods still reference Harbor cache paths such as `harbor.k8s.local/dockerhub-cache/...` in their manifests)
 - Harbor preheat configuration is skipped
 
 ### Setup
 
 1. Set `ENABLE_DRAGONFLY=true` in `.env`
 2. Run `setup-clusters.py` — the automation will provision the CA Secret and CRI-O mirrors
-3. Run `setup-applications.py` — deploys the Dragonfly ArgoCD Application via Sveltos
+3. Run `setup-applications.py` — deploys the Dragonfly ArgoCD Application (app-of-apps or Sveltos)
 
 For architecture, proxy rules, and tuning details, see [Dragonfly](../applications/infrastructure/dragonfly.md).
 
@@ -364,7 +388,7 @@ Deploys a [kube-vip](https://kube-vip.io/) static pod on each control plane node
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `K8S_VIP` | Floating VIP address for the API server | `XXX.XXX.XXX.210` |
-| `KUBE_VIP_VERSION` | kube-vip container image version (default: `0.8.7`) | `0.8.7` |
+| `KUBE_VIP_VERSION` | kube-vip container image version (required when `K8S_VIP` is set) | `0.8.7` |
 
 ### Setup
 
@@ -372,7 +396,7 @@ Deploys a [kube-vip](https://kube-vip.io/) static pod on each control plane node
    - **Outside your DHCP range** (so no device gets assigned this IP)
    - **Outside your `CILIUM_LOADBALANCER_IPPOOL`** (so it doesn't conflict with LoadBalancer IPs)
    - **Routable from your workstation** (same L2 subnet as nodes)
-2. Set `K8S_VIP` and optionally `KUBE_VIP_VERSION` in `.env`
+2. Set `K8S_VIP` and `KUBE_VIP_VERSION` in `.env`
 3. The automation will:
    - Deploy a kube-vip static pod manifest to `/etc/kubernetes/manifests/kube-vip.yaml` on each control plane node
    - Pass `--control-plane-endpoint=<VIP>:6443` to `kubeadm init`
@@ -488,13 +512,13 @@ Secondary disks for Rook-Ceph OSDs are only attached to infra-role nodes during 
 
 | Feature | Variable | Default | Dependencies |
 |---------|----------|---------|-------------|
-| CephFS CSI | `ENABLE_CEPH` | `false` | External Ceph cluster |
-| Rook-Ceph | `ENABLE_ROOK` | `true` in `example.env` | Secondary disks on Proxmox |
-| GPU passthrough | `ENABLE_CUDA` | `false` | IOMMU + vfio-pci on host, `compute: cuda` label |
+| CephFS CSI | `ENABLE_CEPH` | `false` | External Ceph cluster; add-on to Rook |
+| Rook-Ceph | `ENABLE_ROOK` | `true` (required) | Secondary disks on Proxmox |
+| GPU passthrough | `ENABLE_CUDA` | `false` | IOMMU + vfio-pci on host, `compute: cuda` label, `GPU_PCI_ADDRESS` |
 | Istio Ambient | `ENABLE_ISTIO` | `false` | `VM_CPU_TYPE=host` |
 | Sveltos | `ENABLE_SVELTOS` | `false` | None (replaces app-of-apps when enabled) |
 | Dragonfly | `ENABLE_DRAGONFLY` | `false` | `ENABLE_ROOK` (Rook-Ceph for PVCs), Harbor, cert-manager |
-| Gateway API | `ENABLE_GATEWAY_API` | `false` | Mutually exclusive with Ingress Controller mode |
+| Gateway API | `ENABLE_GATEWAY_API` | `false` | `GATEWAY_API_VERSION`; adds Gateway API on top of the always-on Cilium Ingress controller |
 | API Server HA | `K8S_VIP` + `KUBE_VIP_VERSION` | unset / `0.8.7` | VIP must be outside DHCP range and LB pool |
 
 ---
@@ -512,11 +536,14 @@ grep -E 'ENABLE_|_VERSION' .env
 curl -k "https://${PROXMOX_API_HOST_1}:8006/api2/json/access/ticket" \
   -d "username=${PROXMOX_API_USER}&password=${PROXMOX_API_PASSWORD}"
 
-# Check if a variable is empty (common with env lookups)
-python3 -c "from dotenv import dotenv_values; v=dotenv_values('.env'); [print(f'EMPTY: {k}') for k,v in v.items() if not v]"
+# Check if a variable is empty (common with env lookups) — validate_env reports
+# the same thing at the start of a run
+.venv/bin/python -c "from dotenv import dotenv_values; v=dotenv_values('.env'); [print(f'EMPTY: {k}') for k,v in v.items() if not v]"
 ```
 
-**Feature flag not taking effect**: Ensure the variable name in `.env` matches exactly what the inventory or role looks up. Check `inventory/k8s.yaml` and `inventory/localhost.yaml` for the expected variable names.
+**Feature flag not taking effect**: Ensure the variable name in `.env` matches exactly what the inventory or role looks up, and that the value is exactly `true` (`validate_env` rejects `True`/`yes`/`1`). Check `inventory/k8s.yaml` and `inventory/localhost.yaml` for the expected variable names.
+
+**Preflight lists missing variables you don't use**: variables of a feature are only required when its flag is `true`; per-host variables are required for every host listed in `inventory/k8s.yaml` — remove a host from the inventory rather than leaving its variables empty.
 
 **CephFS credentials rejected**: `CEPH_K8S_KEY` and `CEPH_ADMIN_KEY` must be pre-encoded in base64 from the Ceph side. Don't double-encode — the automation passes them through as-is.
 

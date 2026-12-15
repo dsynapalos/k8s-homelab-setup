@@ -8,7 +8,9 @@ data:
   CSI_PROVISIONER_REPLICAS: "1"
   CSI_ENABLE_CEPHFS_SNAPSHOTTER: "true"
   CSI_ENABLE_RBD_SNAPSHOTTER: "true"
-  # Enable discovery daemon to auto-detect drives on k8s-node-1
-  ROOK_ENABLE_DISCOVERY_DAEMON: "true"
+  # Discovery daemon disabled: OSDs come from the CephCluster deviceFilter, and
+  # the rook-discover DaemonSet has no role-taint tolerations (it could not
+  # schedule on any tainted worker anyway).
+  ROOK_ENABLE_DISCOVERY_DAEMON: "false"
   # Disable host networking for single-node test cluster
   ROOK_CSI_ENABLE_HOST_NETWORK: "false"

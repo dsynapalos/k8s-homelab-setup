@@ -1,11 +1,49 @@
 #!/usr/bin/env python3
 
 import os
+import re
 import sys
+import time
 import logging
 from proxmoxer import ProxmoxAPI
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
+# Maximum time (seconds) to wait for the create / start tasks to finish.
+TASK_TIMEOUT = 300
+TASK_POLL_INTERVAL = 2
+
+# Proxmox reports a finished task as "OK", as "WARNINGS: <n>" when it succeeded
+# but logged warnings, or with an error message when it failed.
+_TASK_WARNINGS_RE = re.compile(r"^WARNINGS: \d+$")
+
+
+def task_succeeded(exitstatus):
+    return exitstatus == "OK" or bool(_TASK_WARNINGS_RE.match(exitstatus or ""))
+
+
+def wait_for_task(proxmox, node, upid, timeout=TASK_TIMEOUT):
+    """Wait for an async Proxmox task (UPID) to finish; True only on success."""
+    logging.info(f"Waiting for task: {upid}")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            status = proxmox.nodes(node).tasks(upid).status.get()
+        except Exception as e:
+            logging.warning(f"Error checking task status: {e}")
+            time.sleep(TASK_POLL_INTERVAL)
+            continue
+        if status.get("status") == "stopped":
+            exitstatus = status.get("exitstatus", "")
+            if task_succeeded(exitstatus):
+                if exitstatus != "OK":
+                    logging.warning(f"Task {upid} finished with {exitstatus}")
+                return True
+            logging.error(f"Task {upid} failed: {exitstatus}")
+            return False
+        time.sleep(TASK_POLL_INTERVAL)
+    logging.error(f"Task {upid} did not finish within {timeout} seconds")
+    return False
 
 def getenv(key, default=None):
     val = os.environ.get(key)
@@ -50,6 +88,13 @@ def main():
     password = getenv("PROXMOX_PASSWORD", getenv("PROXMOX_PASS"))
     # Verify SSL: default True (verify), can be set to false via env
     verify_ssl = getenv_bool("PROXMOX_VERIFY_SSL", True)
+    # Optional CA bundle (PROXMOX_CA_CERT): verify the Proxmox API certificate
+    # against it instead of skipping TLS verification.
+    _ca_cert = os.environ.get("PROXMOX_CA_CERT", "")
+    if _ca_cert:
+        if not os.path.isfile(_ca_cert):
+            sys.exit(f"PROXMOX_CA_CERT={_ca_cert} does not exist")
+        verify_ssl = _ca_cert
 
     try:
         if token_name and token_value:
@@ -68,17 +113,17 @@ def main():
     name = getenv("VM_NAME", getenv("NAME", "proxmox-vm"))
     vmid = getenv_int("VMID", None)
 
-    # If a VM with the same name already exists on the node, print and exit (do not create a duplicate)
+    # If a VM with the same name already exists on the node, print and exit (do not create a duplicate).
+    # If the VM list cannot be read, stop: creating blindly could produce a duplicate VM.
     try:
         existing_vms = proxmox.nodes(node).qemu.get()
-        for ev in existing_vms:
-            if ev.get('name') == name:
-                existing_vmid = ev.get('vmid') or ev.get('vmid')
-                print(f"Existing VM {existing_vmid}...")
-                sys.exit(0)
-    except Exception:
-        # ignore errors querying existing VMs and continue with creation flow
-        pass
+    except Exception as e:
+        logging.error(f"Failed to list existing VMs on node {node}: {e}")
+        sys.exit(1)
+    for ev in existing_vms:
+        if ev.get('name') == name:
+            print(f"Existing VM {ev.get('vmid')}...")
+            sys.exit(0)
 
     # If no VMID provided, ask proxmox for nextid
     if vmid is None:
@@ -99,31 +144,32 @@ def main():
     disk_size = getenv_int("VM_DISK_SIZE", getenv_int("DISK_SIZE", 8))  # GiB
     scsihw = getenv("SCSI_HW", "virtio-scsi-pci")
 
-    # Ensure selected storage supports VM images. If not, try to find a suitable fallback on the node.
+    # Ensure the selected storage supports VM images. The only fallback is local-lvm:
+    # picking an arbitrary image-capable storage could silently put the OS disk on a
+    # secondary (Rook) pool such as vm-storage-N.
     try:
         storages = proxmox.nodes(node).storage.get()
+    except Exception as e:
+        logging.warning(f"Could not list storages on node {node} ({e}); letting the API validate '{storage}'")
+        storages = None
+    if storages is not None:
         # Normalize content and map storage name -> content string
         storage_map = {s.get('storage'): str(s.get('content', '')).lower() for s in storages}
-        sel_content = storage_map.get(storage)
-        if not sel_content or ('images' not in sel_content and 'rootdir' not in sel_content):
-            # Prefer local-lvm if available
-            fallback = None
-            if 'local-lvm' in storage_map and ('images' in storage_map['local-lvm'] or 'rootdir' in storage_map['local-lvm']):
-                fallback = 'local-lvm'
+
+        def supports_images(content):
+            return bool(content) and ('images' in content or 'rootdir' in content)
+
+        if not supports_images(storage_map.get(storage)):
+            if supports_images(storage_map.get('local-lvm')):
+                logging.warning(f"Selected storage '{storage}' does not support VM images; using 'local-lvm' instead")
+                storage = 'local-lvm'
             else:
-                for name, content in storage_map.items():
-                    if 'images' in content or 'rootdir' in content:
-                        fallback = name
-                        break
-            if fallback:
-                logging.warning(f"Selected storage '{storage}' does not support VM images; using '{fallback}' instead")
-                storage = fallback
-            else:
-                logging.error(f"No suitable storage found on node {node} that supports VM images. Available: {list(storage_map.keys())}")
+                candidates = sorted(sname for sname, content in storage_map.items() if supports_images(content))
+                logging.error(
+                    f"Storage '{storage}' on node {node} does not support VM images and 'local-lvm' is not available. "
+                    f"Set PROXMOX_STORAGE to one of: {candidates}"
+                )
                 sys.exit(1)
-    except Exception:
-        # If we cannot query storages, continue and let the API validate
-        pass
 
     # Network defaults - build net0 from model and bridge if provided
     net_model = getenv("VM_NET_MODEL", getenv("NET_MODEL", "virtio"))
@@ -134,14 +180,18 @@ def main():
     ostype = getenv("OSTYPE", "l26")      # Linux
     # Accept VM_ISO_IMAGE in multiple forms:
     # - full volume id like 'local:iso/ubuntu.iso' -> used as-is
-    # - bare filename like 'ubuntu.iso' -> prefix with ISO_STORAGE (default 'local') and 'iso/'
+    # - bare filename like 'ubuntu.iso' -> prefix with ISO_STORAGE and 'iso/'.
+    #   ISO_STORAGE must be the storage the ISO was uploaded to (PROXMOX_LOCAL_STORAGE).
     iso_raw = getenv("VM_ISO_IMAGE", getenv("ISO"))
     iso = None
     if iso_raw:
         if ":" in iso_raw:
             iso = iso_raw
         else:
-            iso_storage = getenv("ISO_STORAGE", "local")
+            iso_storage = getenv("ISO_STORAGE", "")
+            if not iso_storage:
+                logging.error("ISO_STORAGE must be set when VM_ISO_IMAGE is a bare filename (storage holding the ISO)")
+                sys.exit(1)
             iso = f"{iso_storage}:iso/{iso_raw}"
 
     # Cloud-init defaults (used when using cloud-init disk)
@@ -267,24 +317,31 @@ def main():
     logging.info(f"Creating VM {name} (vmid={vmid}) on node {node} with params: cores={cores}, memory={memory} MiB, disk={disk_size}GiB, net={net0}")
 
     try:
-        res = proxmox.nodes(node).qemu.post(**params)
-        logging.info(f"Create request accepted: {res}")
+        upid = proxmox.nodes(node).qemu.post(**params)
+        logging.info(f"Create request accepted: {upid}")
     except Exception as e:
         logging.error(f"Failed to create VM: {e}")
+        sys.exit(1)
+    # The create call only queues a task: wait for it, so failures inside the worker
+    # (disk allocation, lock timeout, missing ISO, ...) are reported instead of ignored.
+    if not wait_for_task(proxmox, node, upid):
+        logging.error(f"Creating VM {name} (vmid={vmid}) failed")
         sys.exit(1)
 
     # Optionally start VM
     if start_vm:
         try:
-            proxmox.nodes(node).qemu(vmid).status.start.post()
-            logging.info(f"VM {vmid} started")
-            # Print the exact string the playbook expects for changed_when and parsing
-            print(f"Starting VM {vmid}")
+            upid = proxmox.nodes(node).qemu(vmid).status.start.post()
         except Exception as e:
             logging.error(f"Failed to start VM {vmid}: {e}")
-            # Still print vmid so downstream tasks can see something
-            print(vmid)
             sys.exit(1)
+        # Start failures (hostpci/IOMMU, missing storage, ...) only show up in the task status
+        if not wait_for_task(proxmox, node, upid):
+            logging.error(f"Starting VM {vmid} failed")
+            sys.exit(1)
+        logging.info(f"VM {vmid} started")
+        # Print the exact string the playbook expects for changed_when and parsing
+        print(f"Starting VM {vmid}")
     else:
         print(vmid)
 

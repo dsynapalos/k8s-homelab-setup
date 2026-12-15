@@ -36,7 +36,7 @@ Thanos is deployed as five distinct components:
 ### Thanos Query (Deployment)
 - Unified PromQL query endpoint (port 9090)
 - Fans out queries to both Thanos Receive (real-time) and Thanos Store (historical)
-- Deduplicates by `receive_replica` and `prometheus_replica` labels
+- Deduplicates by `receive_replica` and `prometheus_replica` labels (`prometheus_replica` is set by the OTel gateway's API server pipeline to the gateway pod name, because every gateway pod scrapes the API server)
 - This is what Grafana connects to as its datasource
 - Exposed via Cilium Ingress at `https://thanos.k8s.local` (HTTP redirects to HTTPS)
 

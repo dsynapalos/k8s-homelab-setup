@@ -293,3 +293,16 @@ spec:
         duration: 10s
         factor: 2
         maxDuration: 5m
+  # With ServerSideApply the API server's defaults show up as drift and kept
+  # the app OutOfSync forever: Service clusterIP(s) and the apiVersion/kind
+  # it adds to StatefulSet volumeClaimTemplates.
+  ignoreDifferences:
+    - kind: Service
+      jsonPointers:
+        - /spec/clusterIP
+        - /spec/clusterIPs
+    - group: apps
+      kind: StatefulSet
+      jqPathExpressions:
+        - .spec.volumeClaimTemplates[]?.apiVersion
+        - .spec.volumeClaimTemplates[]?.kind

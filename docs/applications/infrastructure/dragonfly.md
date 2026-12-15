@@ -26,8 +26,10 @@ Once any node has downloaded an image layer, other nodes can pull it directly fr
 - **Delivery**: ArgoCD Application (infra tier, sync-wave 1) via Helm chart `dragonfly` from `dragonflyoss.github.io/helm-charts/`
 - **Chart version**: 1.6.14
 - **Namespace**: `dragonfly-system`
-- **Feature flag**: `ENABLE_DRAGONFLY=true` in `.env`
+- **Feature flag**: `ENABLE_DRAGONFLY=true` in `.env`. With any other value, `bootstrap_applications` excludes `dragonfly.yaml` from the `cluster-infra` tier (kustomize patch setting `spec.source.directory.exclude`), the Sveltos profile is not applied, and the CRI-O mirror file is removed
 - **Sveltos dependencies**: `cert-manager`, `trust-manager`, `rook-ceph-cluster` (Dragonfly deploys only after all three are healthy)
+
+> **Known limitation — hardcoded backend passwords**: The MySQL (`rootPassword`, `password`) and Redis (`auth.password`) credentials are still literal values in the Helm values of `argocd_applications/cluster-apps/infra/dragonfly.yaml`. The Dragonfly chart renders them into the manager/scheduler configuration and does not offer an existing-Secret option for that path, so they could not be moved to an Ansible-generated Secret like the other app credentials. Both services are ClusterIP-only (no Ingress), so exposure is limited to workloads and users inside the cluster.
 
 ### Architecture
 
@@ -54,7 +56,7 @@ All PVCs use the `rook-ceph-block` StorageClass:
 
 ### CRI-O Mirror Integration
 
-The `distribute_pki` Ansible role configures CRI-O on all nodes with registry mirrors that route pulls through the local Dragonfly client. This is transparent to all workloads — no image reference changes needed in manifests.
+When `ENABLE_DRAGONFLY=true`, the `distribute_pki` Ansible role configures CRI-O on all nodes with registry mirrors that route pulls through the local Dragonfly client (with the flag off, it removes the file again so pulls never try a dead `127.0.0.1:4001` first). This is transparent to all workloads — no image reference changes needed in manifests.
 
 The mirror configuration at `/etc/containers/registries.conf.d/harbor-mirror.conf`:
 
@@ -167,7 +169,8 @@ kubectl get ds -n dragonfly-system
 ### Image pulls not going through Dragonfly
 
 ```bash
-# Verify CRI-O mirror config on a node
+# Verify CRI-O mirror config on a node (only written when ENABLE_DRAGONFLY=true —
+# re-run setup-clusters.py after enabling the flag)
 ssh <node> cat /etc/containers/registries.conf.d/harbor-mirror.conf
 
 # Check if client is listening on port 4001

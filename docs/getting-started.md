@@ -21,13 +21,15 @@ You need three things before starting:
 The init script creates a Python virtual environment (`.venv`) and installs all required dependencies:
 
 ```bash
-sudo chmod +x init.sh && ./init.sh
+./init.sh
 ```
 
-This installs system packages (`python3`, `python3-pip`, `python3-venv`) via apt, then pip-installs into the venv:
+This installs system packages (`python3`, `python3-pip`, `python3-venv`) via apt, then pip-installs the pinned versions from `requirements.txt` into the venv:
 - **`ansible`** + **`ansible-runner`** — playbook execution engine
 - **`python-dotenv`** — loads `.env` into the environment for Ansible
 - **`kubernetes`** — Python client used by the `kubernetes.core` Ansible module
+
+You do not need to activate the venv afterwards: when an entry point is started with the system `python3`, it re-executes itself under `.venv/bin/python`.
 
 ### 2. Configure Environment Variables
 
@@ -51,14 +53,15 @@ K8S_SSH_PUB_KEY=~/.ssh/id_rsa.pub
 K8S_VERSION=1.35
 CRIO_VERSION=1.34
 CILIUM_VERSION=1.18.7
-CILIUM_LOADBALANCER_IPPOOL=192.168.1.193/27
+CILIUM_LOADBALANCER_IPPOOL=192.168.1.224/27   # .224-.255; must not overlap node IPs, K8S_VIP or DHCP
 
 # Proxmox connection (one entry per host, shared credentials)
 PROXMOX_API_USER=root@pam
 PROXMOX_API_PASSWORD=yourpassword
 PROXMOX_API_HOST_1=192.168.1.1      # Primary Proxmox host
 PROXMOX_API_HOST_2=192.168.1.2      # Secondary Proxmox host (optional)
-PROXMOX_LOCAL_STORAGE=local
+PROXMOX_LOCAL_STORAGE=local         # Storage for ISO images (autoinstall ISO upload target)
+PROXMOX_STORAGE=local-lvm           # Storage for VM OS disks
 PROXMOX_NODE_1=pve                   # Primary Proxmox node name
 PROXMOX_NODE_2=pve2                  # Secondary Proxmox node name (optional)
 
@@ -89,6 +92,14 @@ K8S_NODE_2_IP=192.168.1.13
 K8S_NODE_2_MEM_MB=16384
 K8S_NODE_2_DISK_GB=125
 K8S_NODE_2_CPU=4
+K8S_NODE_3_IP=192.168.1.14
+K8S_NODE_3_MEM_MB=16384
+K8S_NODE_3_DISK_GB=250
+K8S_NODE_3_CPU=3
+K8S_NODE_4_IP=192.168.1.15
+K8S_NODE_4_MEM_MB=16384
+K8S_NODE_4_DISK_GB=125
+K8S_NODE_4_CPU=4
 
 # VM CPU emulation
 VM_CPU_TYPE=host              # 'host' exposes full CPU features (required for Istio); 'kvm64' for baseline x86-64
@@ -100,11 +111,23 @@ ANSIBLE_VERBOSITY=0           # 0 = minimal output, 1-4 = increasing debug detai
 # Ubuntu ISO
 UBUNTU_RELEASE_VERSION=24.04.3
 
-# Storage (Rook-Ceph is enabled by default in example.env)
+# Storage — Rook-Ceph is required (the platform uses rook-ceph-block and a Rook object bucket)
 ENABLE_ROOK=true
+
+# GitOps
+ARGOCD_VERSION=3.3.0
+ARGOCD_TARGET_REVISION=main
+REPOSITORY_SSH_URL=git@gitlab.com:you/cluster-setup.git   # must match repoURL in the Application CRs
+REPOSITORY_TOKEN=glpat-...
 ```
 
-The entry scripts (`setup-clusters.py`, `setup-applications.py`, `cleanup-clusters.py`) use `python-dotenv` to load `.env` into the environment before launching Ansible Runner. This means every Ansible variable using `{{ lookup("env", "VAR") }}` reads from this file.
+Every host in `inventory/k8s.yaml` needs its `<HOST>_IP`, `_CPU`, `_MEM_MB` and `_DISK_GB` variables, and every Proxmox cluster a host uses needs `PROXMOX_API_HOST_<n>` and `PROXMOX_NODE_<n>`. Feature flags must be exactly `true` or `false`.
+
+The entry scripts (`setup-clusters.py`, `setup-applications.py`, `cleanup-clusters.py`, `expose-ca.py`) are thin wrappers around `playbook_runner.py`, which uses `python-dotenv` to load `.env` into the environment before launching Ansible Runner (it stops immediately if `.env` is missing). This means every Ansible variable using `{{ lookup("env", "VAR") }}` reads from this file.
+
+**Preflight**: the first play (`validate_env` role) checks `.env` before anything is provisioned and fails with one message listing every missing variable, incomplete host, ambiguous flag value (`True`, `yes`, `1`), `ENABLE_ROOK` not `true`, or a `REPOSITORY_SSH_URL` that does not match the `repoURL` in the ArgoCD Application CRs (e.g. in a fork). An unset variable is never silently replaced by a default.
+
+The entry scripts exit with the playbook's return code, so failures are visible to your shell or CI.
 
 For optional features (GPU passthrough, Istio mesh, CephFS, Rook-Ceph, ArgoCD), see [Configuration](infrastructure/configuration.md).
 
@@ -122,7 +145,7 @@ python3 setup-clusters.py    # ~26 minutes
 python3 setup-applications.py    # Seconds
 ```
 
-**Teardown** — destroys VMs, wipes storage, removes kubeconfig:
+**Teardown** — destroys VMs, wipes storage, removes this cluster's kubeconfig:
 
 ```bash
 python3 cleanup-clusters.py
@@ -202,7 +225,7 @@ All network-dependent operations (package installs, Helm chart downloads, manife
 | Cluster reset | `setup-clusters.py` | ~26 min | VM recreate | Major version upgrades |
 | Teardown | `cleanup-clusters.py` | ~2 min | VM destroy, storage wipe | Starting over |
 
-The `cleanup-clusters.py` script destroys all VMs on every configured Proxmox host, removes secondary storage pools and LVM structures per cluster, wipes disk signatures, and deletes the local kubeconfig. It iterates over the `proxmox_cluster` map so each host is cleaned independently. It uses the same Ansible Runner pattern but runs `cleanup_cluster.yaml`.
+The `cleanup-clusters.py` script destroys all inventory VMs on every configured Proxmox host, removes secondary storage pools and LVM structures per cluster, wipes disk signatures, and deletes `/etc/kubernetes/new_cluster_admin.conf`. `~/.kube/config` is only removed if it is identical to that file — a kubeconfig that also holds other clusters' contexts is left in place. It iterates over the `proxmox_cluster` map so each host is cleaned independently. It uses the same Ansible Runner pattern but runs `cleanup_cluster.yaml`.
 
 ## Next Steps
 

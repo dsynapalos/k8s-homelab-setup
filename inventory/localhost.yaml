@@ -3,40 +3,44 @@ all:
     localhost:
       ansible_connection: local
       ansible_python_interpreter: '{{ playbook_dir }}/.venv/bin/python'
-      K8S_VERSION: '{{ lookup("env", "K8S_VERSION") | default("1.34") }}'
-      ARGOCD_VERSION: '{{ lookup("env", "ARGOCD_VERSION") | default("3.3.0") }}'
+      K8S_VERSION: '{{ lookup("env", "K8S_VERSION") }}'
+      ARGOCD_VERSION: '{{ lookup("env", "ARGOCD_VERSION") }}'
       REPOSITORY_SSH_URL: '{{ lookup("env", "REPOSITORY_SSH_URL") }}'
       REPOSITORY_TOKEN: '{{ lookup("env", "REPOSITORY_TOKEN") }}'
-      ENABLE_CEPH: '{{ lookup("env", "ENABLE_CEPH") | default("false") }}'
-      CEPH_CSI_VERSION: '{{ lookup("env", "CEPH_CSI_VERSION") | default("3.12.2") }}'
-      CEPH_MONITOR: '{{ lookup("env", "CEPH_MONITOR") | default("") }}'
-      CEPH_FSID: '{{ lookup("env", "CEPH_FSID") | default("") }}'
-      CEPH_FS_NAME: '{{ lookup("env", "CEPH_FS_NAME") | default("cephfs") }}'
-      CEPH_FS_POOL: '{{ lookup("env", "CEPH_FS_POOL") | default("cephfs_data") }}'
-      CEPH_K8S_USER: '{{ lookup("env", "CEPH_K8S_USER") | default("kubernetes") }}'
-      CEPH_K8S_KEY: '{{ lookup("env", "CEPH_K8S_KEY") | default("") }}'
-      CEPH_ADMIN_KEY: '{{ lookup("env", "CEPH_ADMIN_KEY") | default("") }}'
-      ENABLE_CUDA: '{{ lookup("env", "ENABLE_CUDA") | default("false") }}'
-      ENABLE_ISTIO: '{{ lookup("env", "ENABLE_ISTIO") | default("false") }}'
-      NVIDIA_DEVICE_PLUGIN_VERSION: '{{ lookup("env", "NVIDIA_DEVICE_PLUGIN_VERSION") | default("v0.18.2") }}'
+      ENABLE_CEPH: '{{ lookup("env", "ENABLE_CEPH") }}'
+      CEPH_CSI_VERSION: '{{ lookup("env", "CEPH_CSI_VERSION") }}'
+      CEPH_MONITOR: '{{ lookup("env", "CEPH_MONITOR") }}'
+      CEPH_FSID: '{{ lookup("env", "CEPH_FSID") }}'
+      CEPH_FS_NAME: '{{ lookup("env", "CEPH_FS_NAME") }}'
+      CEPH_FS_POOL: '{{ lookup("env", "CEPH_FS_POOL") }}'
+      CEPH_K8S_USER: '{{ lookup("env", "CEPH_K8S_USER") }}'
+      CEPH_K8S_KEY: '{{ lookup("env", "CEPH_K8S_KEY") }}'
+      CEPH_ADMIN_KEY: '{{ lookup("env", "CEPH_ADMIN_KEY") }}'
+      ENABLE_CUDA: '{{ lookup("env", "ENABLE_CUDA") }}'
+      ENABLE_ISTIO: '{{ lookup("env", "ENABLE_ISTIO") }}'
+      NVIDIA_DEVICE_PLUGIN_VERSION: '{{ lookup("env", "NVIDIA_DEVICE_PLUGIN_VERSION") }}'
   vars:
     labels:
       cluster: homelab
-    ubuntu_release_version: '{{ lookup("env", "UBUNTU_RELEASE_VERSION") | default("24.04.3") }}'
-    proxmox_cluster:
+    ubuntu_release_version: '{{ lookup("env", "UBUNTU_RELEASE_VERSION") }}'
+    # Proxmox hosts. cluster_2 is optional: leave PROXMOX_API_HOST_2/PROXMOX_NODE_2
+    # empty to run every VM on cluster_1 (single-Proxmox mode). Only entries with
+    # an API host are exposed as proxmox_cluster, so loops skip an unused cluster_2.
+    proxmox_cluster: "{{ proxmox_cluster_all | dict2items | selectattr('value.proxmox_api_host') | items2dict }}"
+    proxmox_cluster_all:
       cluster_1:
         proxmox_api_user: '{{ lookup("env", "PROXMOX_API_USER") }}'
         proxmox_api_password: '{{ lookup("env", "PROXMOX_API_PASSWORD") }}'
         proxmox_api_host: '{{ lookup("env", "PROXMOX_API_HOST_1") }}'
         proxmox_node: '{{ lookup("env", "PROXMOX_NODE_1") }}'
         proxmox_local_storage: '{{ lookup("env", "PROXMOX_LOCAL_STORAGE") }}'
-        proxmox_storage: '{{ lookup("env", "PROXMOX_STORAGE") | default("local-lvm") }}'
+        proxmox_storage: '{{ lookup("env", "PROXMOX_STORAGE") }}'
       cluster_2:
         proxmox_api_user: '{{ lookup("env", "PROXMOX_API_USER") }}'
         proxmox_api_password: '{{ lookup("env", "PROXMOX_API_PASSWORD") }}'
         proxmox_api_host: '{{ lookup("env", "PROXMOX_API_HOST_2") }}'
         proxmox_node: '{{ lookup("env", "PROXMOX_NODE_2") }}'
         proxmox_local_storage: '{{ lookup("env", "PROXMOX_LOCAL_STORAGE") }}'
-        proxmox_storage: '{{ lookup("env", "PROXMOX_STORAGE") | default("local-lvm") }}'
+        proxmox_storage: '{{ lookup("env", "PROXMOX_STORAGE") }}'
     vm_gateway: '{{ lookup("env", "VM_GATEWAY") }}'
     vm_nameserver: '{{ lookup("env", "VM_NAMESERVER") }}'

@@ -48,3 +48,132 @@
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
   when: harbor_admin_secret.resources | length == 0
   no_log: true
+
+# ── Harbor internal secrets ───────────────────────────────────────────
+# Without these, the Harbor chart generates random internal secrets and an
+# ephemeral token-signing certificate on EVERY render. ArgoCD re-renders on
+# any cache loss (repo-server/redis restart, hard refresh), which rotated the
+# secrets, triggered a rolling update, and deadlocked registry/jobservice on
+# their ReadWriteOnce volumes. Generated once here; the chart references them
+# via core/jobservice/registry existingSecret and core.secretName.
+
+- name: check if harbor internal secrets exist
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: "{{ item }}"
+    namespace: harbor
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  loop:
+    - harbor-internal-secrets
+    - harbor-core-token
+  register: harbor_internal_existing
+  no_log: true
+
+- name: create harbor internal secrets
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: harbor-internal-secrets
+        namespace: harbor
+      type: Opaque
+      data:
+        # Lengths are fixed by Harbor: 16 chars, CSRF key 32 chars
+        secret: "{{ lookup('password', '/dev/null length=16 chars=ascii_letters,digits') | b64encode }}"
+        JOBSERVICE_SECRET: "{{ lookup('password', '/dev/null length=16 chars=ascii_letters,digits') | b64encode }}"
+        REGISTRY_HTTP_SECRET: "{{ lookup('password', '/dev/null length=16 chars=ascii_letters,digits') | b64encode }}"
+        CSRF_KEY: "{{ lookup('password', '/dev/null length=32 chars=ascii_letters,digits') | b64encode }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  when: harbor_internal_existing.results[0].resources | length == 0
+  no_log: true
+
+- name: generate harbor token-service key and certificate
+  when: harbor_internal_existing.results[1].resources | length == 0
+  no_log: true
+  block:
+    - name: generate token-service private key (PKCS#1, as the chart would)
+      community.crypto.openssl_privatekey_pipe:
+        type: RSA
+        size: 4096
+        format: pkcs1
+      register: harbor_token_key
+
+    - name: create token-service CSR
+      community.crypto.openssl_csr_pipe:
+        privatekey_content: "{{ harbor_token_key.privatekey }}"
+        common_name: harbor-token-ca
+      register: harbor_token_csr
+
+    - name: self-sign token-service certificate
+      community.crypto.x509_certificate_pipe:
+        provider: selfsigned
+        csr_content: "{{ harbor_token_csr.csr }}"
+        privatekey_content: "{{ harbor_token_key.privatekey }}"
+        selfsigned_not_after: "+3650d"
+      register: harbor_token_cert
+
+    - name: create harbor-core-token secret
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: harbor-core-token
+            namespace: harbor
+          type: kubernetes.io/tls
+          data:
+            tls.key: "{{ harbor_token_key.privatekey | b64encode }}"
+            tls.crt: "{{ harbor_token_cert.certificate | b64encode }}"
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+
+# ── Registry credentials (core -> registry basic auth) ────────────────
+# Random password + matching htpasswd line, generated once. Replaces the
+# chart's public default (harbor_registry_user / harbor_registry_password).
+# The bcrypt hash is computed by the control machine's venv python (bcrypt
+# package, requirements.txt) with the password on stdin, never on argv.
+- name: check if harbor registry credentials exist
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: harbor-registry-credentials
+    namespace: harbor
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  register: harbor_registry_creds_existing
+  no_log: true
+
+- name: generate harbor registry credentials
+  when: harbor_registry_creds_existing.resources | length == 0
+  no_log: true
+  block:
+    - name: generate registry password
+      ansible.builtin.set_fact:
+        harbor_registry_password: "{{ lookup('password', '/dev/null length=32 chars=ascii_letters,digits') }}"
+
+    - name: bcrypt-hash registry password for htpasswd
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - "import bcrypt, sys; print(bcrypt.hashpw(sys.stdin.read().encode(), bcrypt.gensalt(rounds=12)).decode())"
+        stdin: "{{ harbor_registry_password }}"
+        stdin_add_newline: false
+      register: harbor_registry_bcrypt
+      changed_when: false
+
+    - name: create harbor-registry-credentials secret
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: harbor-registry-credentials
+            namespace: harbor
+          type: Opaque
+          data:
+            # Keys required by the chart's registry.credentials.existingSecret
+            REGISTRY_PASSWD: "{{ harbor_registry_password | b64encode }}"
+            REGISTRY_HTPASSWD: "{{ ('harbor_registry_user:' ~ harbor_registry_bcrypt.stdout) | b64encode }}"
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf

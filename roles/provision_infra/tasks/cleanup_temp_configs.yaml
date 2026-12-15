@@ -1,41 +1,65 @@
+# Remove the temporary bootstrap configuration left by the autoinstall ISO.
+# Every step is idempotent, so this runs on every provisioning pass: if an
+# earlier run was interrupted after the VM was created, the next run still
+# removes the ubuntu/ubuntu bootstrap account and disables password SSH.
+
 - name: disable dhcp
   ansible.builtin.lineinfile:
     path: /etc/netplan/50-cloud-init.yaml
     regexp: '^(\s*)dhcp4:\s*true\s*$'
     line: '\1dhcp4: false'
     backrefs: yes
+  register: dhcp_disabled
 
 - name: apply netplan configuration
   ansible.builtin.command:
     cmd: netplan apply
+  when: dhcp_disabled.changed
 
-- name: terminate ubuntu user systemd session (if any)
-  ansible.builtin.command:
-    cmd: loginctl kill-user ubuntu
-  ignore_errors: true
+- name: check for the bootstrap ubuntu user
+  ansible.builtin.getent:
+    database: passwd
+    key: ubuntu
+    fail_key: false
 
-- name: give user services time to stop
-  ansible.builtin.wait_for:
-    timeout: 5
-  delegate_to: localhost
+- name: remove bootstrap ubuntu user
+  when: ansible_facts.getent_passwd.ubuntu is not none
+  block:
+    - name: terminate ubuntu user systemd session (if any)
+      ansible.builtin.command:
+        cmd: loginctl kill-user ubuntu
+      failed_when: false
 
-- name: kill remaining processes owned by ubuntu
-  ansible.builtin.shell: |
-    pkill -TERM -u ubuntu || true
-    sleep 1
-    pkill -KILL -u ubuntu || true
+    - name: give user services time to stop
+      ansible.builtin.wait_for:
+        timeout: 5
+      delegate_to: localhost
 
-- name: remove ubuntu user
-  ansible.builtin.user:
-    name: ubuntu
-    state: absent
-    remove: yes
+    - name: kill remaining processes owned by ubuntu
+      ansible.builtin.shell: |
+        pkill -TERM -u ubuntu || true
+        sleep 1
+        pkill -KILL -u ubuntu || true
 
-- name: remove password authentication in sshd_config
-  ansible.builtin.lineinfile:
-    path: /etc/ssh/sshd_config
-    regexp: '^.*PasswordAuthentication\s*yes.*$'
-    line: 'PasswordAuthentication no'
+    - name: remove ubuntu user
+      ansible.builtin.user:
+        name: ubuntu
+        state: absent
+        remove: yes
+
+# sshd keeps the FIRST value it reads for an option, and sshd_config includes
+# sshd_config.d/*.conf at the top. cloud-init writes
+# sshd_config.d/50-cloud-init.conf with "PasswordAuthentication yes", so an
+# edit at the bottom of sshd_config is ignored. A 00- drop-in is read first.
+- name: disable SSH password authentication
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-disable-password-auth.conf
+    content: |
+      # Managed by Ansible (provision_infra): key-only SSH
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+    mode: '0644'
+    validate: /usr/sbin/sshd -t -f %s
   register: sshd_config_result
 
 - name: restart sshd
@@ -48,3 +72,4 @@
 
 - name: wait for sshd to restart
   ansible.builtin.wait_for_connection:
+  when: sshd_config_result.changed

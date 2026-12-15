@@ -5,7 +5,6 @@
 
 - name: Include Istio installation tasks
   ansible.builtin.include_tasks: install_istio.yaml
-  register: istio_installation
   when: 
     - ENABLE_ISTIO | bool
     - inventory_hostname == 'k8s-control-1'
@@ -15,4 +14,4 @@
   when: 
     - ENABLE_ISTIO | bool
     - inventory_hostname == 'k8s-control-1'
-    - istio_installation.changed
+    - istio_components_changed | default(false) | bool

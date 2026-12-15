@@ -2,27 +2,24 @@
 # Install Istio Ambient mode components via Helm
 # Installation order: base (CRDs) → CNI → istiod (control plane) → ztunnel (data plane)
 
-- name: Add Istio Helm repository
+# Istio publishes its Helm charts as OCI artifacts. The legacy HTTP repo
+# (istio-release.storage.googleapis.com/charts) now answers 403 Forbidden,
+# so drop the repo entry earlier runs added and pull charts from OCI.
+- name: Remove legacy Istio Helm repository
   kubernetes.core.helm_repository:
     name: istio
-    repo_url: "https://istio-release.storage.googleapis.com/charts"
-    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+    state: absent
   delegate_to: localhost
   become: false
-  retries: 5
-  delay: 15
-  register: istio_repo_result
-  until: istio_repo_result is success
 
 - name: Install Istio base (CRDs)
   kubernetes.core.helm:
     name: istio-base
-    chart_ref: istio/base
+    chart_ref: oci://gcr.io/istio-release/charts/base
     release_namespace: istio-system
     create_namespace: true
     chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
-    update_repo_cache: true
   register: istio_base_installed
   delegate_to: localhost
   become: false
@@ -38,7 +35,7 @@
 - name: Install Istio CNI node agent
   kubernetes.core.helm:
     name: istio-cni
-    chart_ref: istio/cni
+    chart_ref: oci://gcr.io/istio-release/charts/cni
     release_namespace: istio-system
     chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
@@ -53,7 +50,6 @@
           - key: node-role.kubernetes.io/control-plane
             operator: Exists
             effect: NoSchedule
-    update_repo_cache: true
   register: istio_cni_installed
   delegate_to: localhost
   become: false
@@ -64,7 +60,7 @@
 - name: Install Istio discovery (istiod control plane)
   kubernetes.core.helm:
     name: istiod
-    chart_ref: istio/istiod
+    chart_ref: oci://gcr.io/istio-release/charts/istiod
     release_namespace: istio-system
     chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
@@ -105,7 +101,6 @@
           operator: Equal
           value: infra
           effect: NoSchedule
-    update_repo_cache: true
   register: istiod_installed
   delegate_to: localhost
   become: false
@@ -115,7 +110,7 @@
 
 - name: Wait for istiod to be ready
   ansible.builtin.shell: |
-    kubectl rollout status deployment/istiod -n istio-system --timeout=300s
+    kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf rollout status deployment/istiod -n istio-system --timeout=300s
   when: istiod_installed.changed
   delegate_to: localhost
   become: false
@@ -123,7 +118,7 @@
 - name: Install ztunnel (Ambient data plane)
   kubernetes.core.helm:
     name: ztunnel
-    chart_ref: istio/ztunnel
+    chart_ref: oci://gcr.io/istio-release/charts/ztunnel
     release_namespace: istio-system
     chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
@@ -151,13 +146,20 @@
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
           effect: NoSchedule
-    update_repo_cache: true
   register: ztunnel_installed
   delegate_to: localhost
   become: false
   retries: 5
   delay: 15
   until: ztunnel_installed is success
+
+# `register` on the include_tasks in main.yaml only records the include itself
+# (never "changed"), so record whether any Helm release actually changed here.
+- name: Record whether Istio components changed
+  ansible.builtin.set_fact:
+    istio_components_changed: >-
+      {{ istio_base_installed.changed or istio_cni_installed.changed
+         or istiod_installed.changed or ztunnel_installed.changed }}
 
 - name: Display Istio installation summary
   ansible.builtin.debug:

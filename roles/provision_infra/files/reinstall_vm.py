@@ -68,11 +68,33 @@ def wait_for_vm_stop(proxmox, node, vmid, timeout, label=""):
     return False
 
 
+def restore_disk_boot(proxmox, node, vmid):
+    """Put the installed disk first in the boot order and re-enable guest reboot."""
+    logging.info("Reverting boot=scsi0;ide2 and reboot=1 for VM %s", vmid)
+    try:
+        proxmox.nodes(node).qemu(vmid).config.put(
+            boot="order=scsi0;ide2",
+            bootdisk="scsi0",
+            reboot=1,
+        )
+        return True
+    except Exception as exc:
+        logging.error("Failed to revert VM %s boot config: %s", vmid, exc)
+        return False
+
+
 def main():
     host = os.environ.get("PROXMOX_HOST")
     user = os.environ.get("PROXMOX_USER")
     password = os.environ.get("PROXMOX_PASSWORD")
     verify_ssl = str2bool(os.environ.get("PROXMOX_VERIFY_SSL", "false"))
+    # Optional CA bundle (PROXMOX_CA_CERT): verify the Proxmox API certificate
+    # against it instead of skipping TLS verification.
+    _ca_cert = os.environ.get("PROXMOX_CA_CERT", "")
+    if _ca_cert:
+        if not os.path.isfile(_ca_cert):
+            sys.exit(f"PROXMOX_CA_CERT={_ca_cert} does not exist")
+        verify_ssl = _ca_cert
     node = os.environ.get("PROXMOX_NODE")
     vmid_raw = os.environ.get("VM_ID") or os.environ.get("VMID")
 
@@ -104,53 +126,51 @@ def main():
         logging.error("Failed to update VM config: %s", exc)
         sys.exit(1)
 
-    # --- Step 2: Stop the VM ------------------------------------------------
-    logging.info("Stopping VM %s ...", vmid)
+    # From here on the VM boots the auto-wiping ISO first. Every exit path that
+    # does not complete step 5 must put the disk first again, otherwise the
+    # next (host) reboot would silently reinstall the node (onboot=1).
+    boot_restored = False
     try:
-        proxmox.nodes(node).qemu(vmid).status.stop.post()
-    except Exception as exc:
-        logging.error("Failed to stop VM: %s", exc)
-        sys.exit(1)
-
-    if not wait_for_vm_stop(proxmox, node, vmid, timeout=120, label="pre-install"):
-        logging.error("VM %s did not stop in time — aborting.", vmid)
-        sys.exit(1)
-
-    # --- Step 3: Start the VM (boots from autoinstall ISO) ------------------
-    logging.info("Starting VM %s (booting from autoinstall ISO) ...", vmid)
-    try:
-        proxmox.nodes(node).qemu(vmid).status.start.post()
-    except Exception as exc:
-        logging.error("Failed to start VM: %s", exc)
-        sys.exit(1)
-
-    # --- Step 4: Wait for VM to stop (autoinstall done → guest reboots → VM halts)
-    logging.info(
-        "Waiting up to %ss for autoinstall to complete "
-        "(VM will halt on guest reboot because reboot=0) ...",
-        AUTOINSTALL_TIMEOUT,
-    )
-    if not wait_for_vm_stop(proxmox, node, vmid, timeout=AUTOINSTALL_TIMEOUT, label="autoinstall"):
-        # Autoinstall did not finish in time — restore reboot=1 and bail out.
-        logging.error("Autoinstall did not complete within %ss.", AUTOINSTALL_TIMEOUT)
+        # --- Step 2: Stop the VM --------------------------------------------
+        logging.info("Stopping VM %s ...", vmid)
         try:
-            proxmox.nodes(node).qemu(vmid).config.put(reboot=1)
-        except Exception:
-            pass
-        sys.exit(1)
+            proxmox.nodes(node).qemu(vmid).status.stop.post()
+        except Exception as exc:
+            logging.error("Failed to stop VM: %s", exc)
+            sys.exit(1)
 
-    # --- Step 5: Revert boot order + re-enable guest reboot -----------------
-    # VM is stopped, so config changes apply immediately (no pending state).
-    logging.info("Reverting boot=scsi0;ide2 and reboot=1 for VM %s", vmid)
-    try:
-        proxmox.nodes(node).qemu(vmid).config.put(
-            boot="order=scsi0;ide2",
-            bootdisk="scsi0",
-            reboot=1,
+        if not wait_for_vm_stop(proxmox, node, vmid, timeout=120, label="pre-install"):
+            logging.error("VM %s did not stop in time — aborting.", vmid)
+            sys.exit(1)
+
+        # --- Step 3: Start the VM (boots from autoinstall ISO) --------------
+        logging.info("Starting VM %s (booting from autoinstall ISO) ...", vmid)
+        try:
+            proxmox.nodes(node).qemu(vmid).status.start.post()
+        except Exception as exc:
+            logging.error("Failed to start VM: %s", exc)
+            sys.exit(1)
+
+        # --- Step 4: Wait for VM to stop (autoinstall done → guest reboots → VM halts)
+        logging.info(
+            "Waiting up to %ss for autoinstall to complete "
+            "(VM will halt on guest reboot because reboot=0) ...",
+            AUTOINSTALL_TIMEOUT,
         )
-    except Exception as exc:
-        logging.error("Failed to revert VM config: %s", exc)
-        sys.exit(1)
+        if not wait_for_vm_stop(proxmox, node, vmid, timeout=AUTOINSTALL_TIMEOUT, label="autoinstall"):
+            logging.error("Autoinstall did not complete within %ss.", AUTOINSTALL_TIMEOUT)
+            sys.exit(1)
+
+        # --- Step 5: Revert boot order + re-enable guest reboot -------------
+        # VM is stopped, so config changes apply immediately (no pending state).
+        if not restore_disk_boot(proxmox, node, vmid):
+            sys.exit(1)
+        boot_restored = True
+    finally:
+        if not boot_restored:
+            # Best effort. On a running VM the change is stored as pending and
+            # applies at the next Proxmox-managed start, which is what we want.
+            restore_disk_boot(proxmox, node, vmid)
 
     # --- Step 6: Start the VM (boots from disk) -----------------------------
     logging.info("Starting VM %s (booting from disk) ...", vmid)

@@ -24,11 +24,38 @@
     loop_var: pxcluster
     label: "{{ pxcluster.key }}"
 
-- name: Remove local kubeconfig
+# Only remove ~/.kube/config if it is exactly the copy setup installed for
+# this cluster — never a kubeconfig that also holds other clusters' contexts.
+- name: Inspect local kubeconfig files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+  loop:
+    - "{{ ansible_env.HOME }}/.kube/config"
+    - /etc/kubernetes/new_cluster_admin.conf
+  register: kubeconfig_stats
+
+- name: Remove ~/.kube/config if it is this cluster's admin kubeconfig
   ansible.builtin.file:
     path: "{{ ansible_env.HOME }}/.kube/config"
     state: absent
-  ignore_errors: true
+  when:
+    - kubeconfig_stats.results[0].stat.exists
+    - kubeconfig_stats.results[1].stat.exists
+    - kubeconfig_stats.results[0].stat.checksum == kubeconfig_stats.results[1].stat.checksum
+
+- name: Report kept ~/.kube/config
+  ansible.builtin.debug:
+    msg: "~/.kube/config differs from this cluster's admin kubeconfig — left in place."
+  when:
+    - kubeconfig_stats.results[0].stat.exists
+    - not (kubeconfig_stats.results[1].stat.exists
+           and kubeconfig_stats.results[0].stat.checksum == kubeconfig_stats.results[1].stat.checksum)
+
+- name: Remove the destroyed cluster's admin kubeconfig
+  ansible.builtin.file:
+    path: /etc/kubernetes/new_cluster_admin.conf
+    state: absent
 
 - name: Cleanup summary
   ansible.builtin.debug:

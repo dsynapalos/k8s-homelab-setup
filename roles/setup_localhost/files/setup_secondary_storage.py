@@ -9,9 +9,11 @@ This script:
 This enables splitting physical disk capacity across multiple VMs.
 
 Storage naming convention:
-- First disk: vm-storage-1 (VG: vg-secondary-1)
-- Second disk: vm-storage-2 (VG: vg-secondary-2)
+- Disk with index 1: vm-storage-1 (VG: vg-secondary-1)
+- Disk with index 2: vm-storage-2 (VG: vg-secondary-2)
 - etc.
+The index comes from discover_storage.py, so disks initialised on an earlier
+run keep their index on a re-run.
 
 Environment Variables:
   PROXMOX_HOST: Proxmox API host (required)
@@ -20,8 +22,9 @@ Environment Variables:
   PROXMOX_NODE: Target node name (default: pve)
   PROXMOX_VERIFY_SSL: Verify SSL certificates (default: false)
   
-  SECONDARY_DISKS: Comma-separated list of disk device paths (required)
-                   e.g., "/dev/nvme0n1,/dev/sda"
+  SECONDARY_DISKS: Comma-separated list of "<index>:<device path>" entries (required)
+                   e.g., "1:/dev/nvme0n1,2:/dev/sda". Entries without an index
+                   are numbered by position (1, 2, ...).
   STORAGE_NAME: Base name for storage pools (default: "vm-storage")
                 Will be suffixed with -1, -2, etc.
   VG_NAME: Base name for LVM volume groups (default: "vg-secondary")
@@ -29,6 +32,7 @@ Environment Variables:
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -40,6 +44,14 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 # Timeout for waiting on async tasks (seconds)
 TASK_TIMEOUT = 120
 TASK_POLL_INTERVAL = 2
+
+# Proxmox reports a finished task as "OK", as "WARNINGS: <n>" when it succeeded
+# but logged warnings, or with an error message when it failed.
+_TASK_WARNINGS_RE = re.compile(r"^WARNINGS: \d+$")
+
+
+def task_succeeded(exitstatus):
+    return exitstatus == "OK" or bool(_TASK_WARNINGS_RE.match(exitstatus or ""))
 
 
 def getenv(key, default=None):
@@ -66,6 +78,13 @@ def get_proxmox_connection():
     user = getenv("PROXMOX_USER")
     password = getenv("PROXMOX_PASSWORD", getenv("PROXMOX_PASS"))
     verify_ssl = getenv_bool("PROXMOX_VERIFY_SSL", False)
+    # Optional CA bundle (PROXMOX_CA_CERT): verify the Proxmox API certificate
+    # against it instead of skipping TLS verification.
+    _ca_cert = os.environ.get("PROXMOX_CA_CERT", "")
+    if _ca_cert:
+        if not os.path.isfile(_ca_cert):
+            sys.exit(f"PROXMOX_CA_CERT={_ca_cert} does not exist")
+        verify_ssl = _ca_cert
 
     try:
         if token_name and token_value:
@@ -104,7 +123,9 @@ def wait_for_task(proxmox, node, upid, timeout=TASK_TIMEOUT):
             if task_status == 'stopped':
                 # Task finished - check if it succeeded
                 exitstatus = status.get('exitstatus', '')
-                if exitstatus == 'OK':
+                if task_succeeded(exitstatus):
+                    if exitstatus != 'OK':
+                        logging.warning(f"Task finished with {exitstatus}")
                     logging.info(f"Task completed successfully")
                     return True
                 else:
@@ -181,9 +202,10 @@ def create_lvm_thinpool(proxmox, node, vg_name, device_path):
         
         return True
     except Exception as e:
-        error_msg = str(e)
-        if "already" in error_msg.lower() or "exists" in error_msg.lower():
-            logging.info(f"LVM thin pool {vg_name} already exists")
+        # Only accept the error if the thin pool really exists now; an error such
+        # as "disk is already in use" must not be mistaken for success.
+        if check_lvmthin_exists(proxmox, node, vg_name):
+            logging.info(f"LVM thin pool {vg_name} already exists ({e})")
             return True
         logging.error(f"Failed to create LVM thin pool: {e}")
         return False
@@ -218,12 +240,36 @@ def add_storage_pool(proxmox, storage_name, vg_name, thinpool_name=None):
         logging.info(f"Storage pool registered: {result}")
         return True
     except Exception as e:
-        error_msg = str(e)
-        if "already exists" in error_msg.lower():
-            logging.info(f"Storage pool {storage_name} already exists")
+        if check_storage_exists(proxmox, storage_name):
+            logging.info(f"Storage pool {storage_name} already exists ({e})")
             return True
         logging.error(f"Failed to register storage pool: {e}")
         return False
+
+
+def parse_secondary_disks(raw):
+    """Parse "1:/dev/sdb,2:/dev/sdc" (or plain "/dev/sdb,/dev/sdc") into [(index, device)]."""
+    entries = [e.strip() for e in raw.split(",") if e.strip()]
+    disks = []
+    for pos, entry in enumerate(entries, start=1):
+        if ":" in entry:
+            idx_raw, device = entry.split(":", 1)
+            if not idx_raw.strip().isdigit() or int(idx_raw) < 1:
+                raise ValueError(f"bad index in entry '{entry}'")
+            idx = int(idx_raw)
+        else:
+            idx, device = pos, entry
+        device = device.strip()
+        if not device:
+            raise ValueError(f"missing device in entry '{entry}'")
+        disks.append((idx, device))
+    indices = [i for i, _ in disks]
+    if len(set(indices)) != len(indices):
+        raise ValueError(f"duplicate indices: {indices}")
+    devices = [d for _, d in disks]
+    if len(set(devices)) != len(devices):
+        raise ValueError(f"duplicate devices: {devices}")
+    return disks
 
 
 def main():
@@ -236,14 +282,18 @@ def main():
         logging.error("SECONDARY_DISKS must be set (comma-separated device paths)")
         sys.exit(1)
     
-    device_paths = [d.strip() for d in secondary_disks_raw.split(",") if d.strip()]
-    
-    if not device_paths:
+    try:
+        disks = parse_secondary_disks(secondary_disks_raw)
+    except ValueError as e:
+        logging.error(f"Invalid SECONDARY_DISKS: {e}")
+        sys.exit(1)
+
+    if not disks:
         logging.error("No valid device paths provided in SECONDARY_DISKS")
         sys.exit(1)
-    
+
     logging.info(f"Setting up secondary storage on node: {node}")
-    logging.info(f"Devices: {device_paths}")
+    logging.info(f"Devices: {disks}")
     
     proxmox = get_proxmox_connection()
     
@@ -251,7 +301,7 @@ def main():
     all_existed = True
     
     # Create one storage pool per disk
-    for idx, device_path in enumerate(device_paths, start=1):
+    for idx, device_path in disks:
         storage_name = f"{storage_base_name}-{idx}"
         vg_name = f"{vg_base_name}-{idx}"
         

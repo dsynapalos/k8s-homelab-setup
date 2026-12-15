@@ -41,6 +41,9 @@ Every run cleans and repopulates the `artifacts/` directory. After a failure, ch
 | `artifacts/*/stdout` | Full playbook output — start here |
 | `artifacts/*/stderr` | Error messages from failed commands |
 | `artifacts/*/job_events/*.json` | Per-task execution timeline with timing |
+| `artifacts/*/command` | Command line and cwd (the environment block — which would contain `.env` secrets — is stripped after each run) |
+
+The entry points exit with the playbook's return code (`echo $?`). A run that stops in Play 1 with a `validate_env` message has not touched anything yet — fix the listed `.env` values and re-run (see [Configuration — Preflight Validation](configuration.md#preflight-validation)). Tasks handling credentials print `output has been hidden due to the fact that 'no_log: true'`; that is expected.
 
 ### Quick Health Checks
 
@@ -78,7 +81,7 @@ cilium status --wait
 | Ubuntu autoinstall (target) | `apt.conf` + `late-commands` | `Acquire::Retries "5"` during install, persisted as `Acquire::Retries "3"` post-install |
 | Ansible `apt` tasks | `retries: 5`, `delay: 10` | Package installs, upgrades, GPG key downloads |
 | Ansible `get_url`/`kubernetes.core.k8s` (remote URLs) | `retries: 5`, `delay: 15` | ArgoCD manifests, Gateway API CRDs |
-| Ansible `helm_repository` | `retries: 5`, `delay: 15` | Cilium, Istio, Sveltos, Ceph CSI chart repos |
+| Ansible `helm_repository` | `retries: 5`, `delay: 15` | Cilium, Sveltos, Ceph CSI chart repos (Istio charts come from an OCI registry) |
 | Ansible `helm` installs | `retries: 5`, `delay: 15` | All Helm chart deployments |
 
 **Autoinstall stuck in "network send update change" loop**: On Proxmox with virtio NICs, subiquity's network controller can get stuck re-processing link-state change events from the vNIC — visible in the VM console as repeated `start subiquity network send update change enp6s18` / `finish` messages. The autoinstall ISO includes `early-commands` that run before subiquity probes network devices: they bring the NIC up, acquire a DHCP lease via `dhclient`, and verify DNS resolution. By the time subiquity starts, the interface is already stable and configured.
@@ -106,12 +109,16 @@ If a provisioning run fails with network errors despite retries, check:
 
 **VM creation fails with VMID conflict**: With `strategy: free`, VMs on the same Proxmox node can request the same VMID concurrently. The `create_vm.py` script retries up to 5 times with exponential backoff when it detects an "already exists" error, automatically re-fetching a new VMID. The stagger delay interleaves clusters (e.g., cluster_1 at 0s, cluster_2 at 5s, cluster_1 at 10s, ...) so same-host VMs are always well-separated. If you still see failures, check that Proxmox has enough free VMIDs in its range.
 
+**VM creation fails with a Proxmox task error**: `create_vm.py` waits for the create and start tasks and exits non-zero (with the task's exit status) if either does not end `OK` / `WARNINGS: n` — e.g. disk allocation, lock timeout, IOMMU/hostpci, or a missing ISO. The autoinstall ISO is attached from `PROXMOX_LOCAL_STORAGE` and the OS disk is created on `PROXMOX_STORAGE` (fallback only to `local-lvm`).
+
 **VM creation hangs**:
-- Check ISO exists in Proxmox storage (the automation uploads it, but if storage is full it fails silently)
+- Check ISO exists in the `PROXMOX_LOCAL_STORAGE` storage (the upload waits for the Proxmox upload task and fails if it does not succeed)
 - Ensure enough resources (disk, memory, CPU) on the Proxmox node
 - Check Proxmox task log: Datacenter → Node → Tasks
 
-**VM never gets a DHCP address (IP poll timeout)**: If `poll_for_ip.py` times out after 20 minutes, the provisioning pipeline automatically retries the autoinstall. The `reinstall_vm.py` script sets `boot=ide2;scsi0` (ISO first) and `reboot=0` (VM halts on guest reboot), stops the VM, starts it to re-run the unattended autoinstall, then waits for the VM to halt when the installer finishes and triggers a guest reboot. Because `reboot=0` causes Proxmox to stop the VM instead of rebooting it, the script can then revert `boot=scsi0;ide2` (disk first) and `reboot=1` while the VM is stopped — ensuring the config changes apply immediately rather than going into Proxmox's pending state. The VM is then started from disk. A second 20-minute IP poll follows automatically. If the retry also fails, the play fails and you should investigate the VM console via the Proxmox UI for installation errors.
+**VM never gets a DHCP address (IP poll timeout)**: If `poll_for_ip.py` times out after 20 minutes, the provisioning pipeline automatically retries the autoinstall. The `reinstall_vm.py` script sets `boot=ide2;scsi0` (ISO first) and `reboot=0` (VM halts on guest reboot), stops the VM, starts it to re-run the unattended autoinstall, then waits for the VM to halt when the installer finishes and triggers a guest reboot. Because `reboot=0` causes Proxmox to stop the VM instead of rebooting it, the script can then revert `boot=scsi0;ide2` (disk first) and `reboot=1` while the VM is stopped — ensuring the config changes apply immediately rather than going into Proxmox's pending state. The VM is then started from disk. A second 20-minute IP poll follows automatically. If the retry also fails, the play fails and you should investigate the VM console via the Proxmox UI for installation errors. If any reinstall step fails, the script restores the boot order to disk-first (`order=scsi0;ide2`, `reboot=1`) so the next host reboot does not silently reinstall the VM.
+
+**`Fail instead of reinstalling pre-existing VM`**: the reinstall retry only runs for VMs created in the current run. A VM that already existed and reports no IP (powered off, `qemu-guest-agent` not running) fails the run instead, because the autoinstall would wipe its disk. Start the VM / fix the guest agent in Proxmox and re-run. `poll_for_ip.py` also fails fast (instead of polling 20 minutes) on authentication errors, an unknown node/VMID, or a VM that is not running.
 
 **VM gets DHCP but static IP fails**:
 - Verify `VM_GATEWAY` and `VM_NAMESERVER` in `.env`
@@ -129,14 +136,15 @@ If a provisioning run fails with network errors despite retries, check:
 - Verify kubelet: `journalctl -u kubelet -f`
 
 **Node won't join**:
-- Tokens expire after 24 hours — the playbook generates a fresh one each run
+- Tokens expire after 24 hours — the playbook generates a fresh one on each run for every node that has not joined yet (nodes with `/etc/kubernetes/kubelet.conf` or, on control planes, `admin.conf` are skipped)
 - Check that the node can reach the API server: `nc -zv <control-plane-ip> 6443`
 - Firewall: ensure port 6443 is open on the control plane
 
 **kubeconfig not found on localhost**:
-- The playbook fetches it from `/etc/kubernetes/admin.conf` on the control plane
+- The playbook fetches it from `/etc/kubernetes/admin.conf` on the control plane to `/etc/kubernetes/new_cluster_admin.conf` (the file every role uses), then copies it to `~/.kube/config` (mode `0600`)
 - Check SSH connectivity to the control plane node
-- Look for it at `~/.kube/config`
+- A previous, different `~/.kube/config` is kept next to it as a timestamped backup (`~/.kube/config.<pid>.<date>@<time>~`, written by Ansible `copy` with `backup: true`) — merge other contexts back from there if you need them
+- `cleanup-clusters.py` only deletes `~/.kube/config` when it is identical to the destroyed cluster's admin kubeconfig
 
 ---
 
@@ -236,7 +244,7 @@ See [cert-manager — Troubleshooting](../applications/security/cert-manager.md#
 
 ## Keycloak / Identity Management
 
-See [Keycloak — Troubleshooting](../applications/security/keycloak.md#troubleshooting) for diagnostic commands and common issues (CrashLoopBackOff, CNPG Cluster provisioning, PostgreSQL TLS, admin login, Ingress TLS).
+See [Keycloak — Troubleshooting](../applications/security/keycloak.md#troubleshooting) for diagnostic commands and common issues (CrashLoopBackOff, CNPG Cluster provisioning, PostgreSQL TLS, admin login, missing Ansible-generated Secrets, OIDC `invalid_client`, Ingress TLS).
 
 ---
 
@@ -272,4 +280,10 @@ See [trust-manager — Troubleshooting](../applications/security/trust-manager.m
 
 ## ArgoCD
 
-See [ArgoCD GitOps — Troubleshooting](../cicd/gitops.md#troubleshooting) for sync failures, SSH deploy key issues, and repository access errors.
+See [ArgoCD GitOps — Troubleshooting](../cicd/gitops.md#troubleshooting) for sync failures, SSH deploy key issues, feature-flagged apps (excludes), and repository access errors. For Keycloak SSO into ArgoCD, see [ArgoCD OIDC — Troubleshooting](../applications/security/argocd-oidc.md#troubleshooting).
+
+---
+
+## Node Access / SSH Hardening
+
+See [Security — Troubleshooting](security.md#password-ssh-still-enabled-on-a-node) for checking that password SSH is disabled on nodes.

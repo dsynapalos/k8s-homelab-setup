@@ -6,3 +6,5 @@ pulumi/
 pulumi_infra/__*
 .env
 *.iso*
+__pycache__/
+.env.*

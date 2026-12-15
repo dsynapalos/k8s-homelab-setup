@@ -70,6 +70,11 @@ spec:
           public_baseurl: "https://matrix.k8s.local/"
           EOF
 
+          # Render the OIDC provider config with the client secret from the
+          # synapse-oidc-keycloak Secret (refreshed every startup).
+          python -c 'import os, sys; sys.stdout.write(os.path.expandvars(open("/config-src/synapse-oidc.yaml").read()))' > /data/oidc.yaml
+          chmod 600 /data/oidc.yaml
+
           echo "Configuration ready"
         env:
         - name: SYNAPSE_SERVER_NAME
@@ -102,9 +107,17 @@ spec:
             secretKeyRef:
               name: matrix-db-app
               key: password
+        - name: SYNAPSE_OIDC_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: synapse-oidc-keycloak
+              key: clientSecret
         volumeMounts:
         - name: data
           mountPath: /data
+        - name: oidc-config
+          mountPath: /config-src
+          readOnly: true
       containers:
       - name: synapse
         image: harbor.k8s.local/dockerhub-cache/matrixdotorg/synapse:v1.147.1
@@ -120,7 +133,7 @@ spec:
           - "--config-path"
           - "/data/database-override.yaml"
           - "--config-path"
-          - "/config/oidc.yaml"
+          - "/data/oidc.yaml"
         ports:
         - name: http
           containerPort: 8008
@@ -129,9 +142,6 @@ spec:
         volumeMounts:
         - name: data
           mountPath: /data
-        - name: oidc-config
-          mountPath: /config/oidc.yaml
-          subPath: synapse-oidc.yaml
         - name: homelab-ca
           mountPath: /etc/ssl/certs/homelab
           readOnly: true

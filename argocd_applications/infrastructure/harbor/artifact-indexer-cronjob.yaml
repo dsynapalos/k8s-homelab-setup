@@ -31,18 +31,31 @@ spec:
               apk add --no-cache curl jq wget ca-certificates > /dev/null 2>&1
 
               # Install Cosign for signature operations
+              # Pinned version + sha256 from the release's cosign_checksums.txt;
+              # set -e aborts the job if the download does not match.
               COSIGN_VERSION="v2.4.1"
+              COSIGN_SHA256="8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b"
               wget -q "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
-                -O /usr/local/bin/cosign && chmod +x /usr/local/bin/cosign
+                -O /usr/local/bin/cosign
+              echo "${COSIGN_SHA256}  /usr/local/bin/cosign" > /tmp/cosign.sha256
+              sha256sum -c /tmp/cosign.sha256
+              chmod +x /usr/local/bin/cosign
 
               # Install crane for image copy operations
+              # Pinned version + sha256 from the release's checksums.txt
               CRANE_VERSION="v0.20.2"
+              CRANE_SHA256="c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b"
               wget -q "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
-                -O /tmp/crane.tar.gz && tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane && rm /tmp/crane.tar.gz
+                -O /tmp/crane.tar.gz
+              echo "${CRANE_SHA256}  /tmp/crane.tar.gz" > /tmp/crane.sha256
+              sha256sum -c /tmp/crane.sha256
+              tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane && rm /tmp/crane.tar.gz
 
               # Trust homelab CA for Harbor TLS
               cp /etc/ssl/certs/homelab/*.crt /usr/local/share/ca-certificates/ 2>/dev/null || true
               update-ca-certificates > /dev/null 2>&1
+              # Harbor calls verify TLS against the homelab CA (no curl -k)
+              export CURL_CA_BUNDLE=/etc/ssl/certs/homelab/ca-certificates.crt
 
               HARBOR_API="https://harbor.k8s.local/api/v2.0"
               HARBOR_V2="https://harbor.k8s.local/v2"
@@ -94,7 +107,7 @@ spec:
                 REPO_ENCODED=$(echo "$REPO" | sed 's|/|%2F|g')
 
                 local ARTIFACT_COUNT
-                ARTIFACT_COUNT=$(curl -sk -u "$AUTH" \
+                ARTIFACT_COUNT=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED" 2>/dev/null | \
                   jq -r '.artifact_count // 0')
 
@@ -106,7 +119,7 @@ spec:
 
                 # Step 1: request manifest — check if it's a manifest list
                 local MANIFEST
-                MANIFEST=$(curl -sk -u "$AUTH" \
+                MANIFEST=$(curl -s -u "$AUTH" \
                   -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json" \
                   "$HARBOR_V2/$PROJECT/$REPO/manifests/$REF" 2>/dev/null)
 
@@ -122,7 +135,7 @@ spec:
                       select(.platform.architecture=="amd64" and .platform.os=="linux") |
                       .digest' | head -1)
                     if [ -n "$PLAT_DIGEST" ]; then
-                      curl -sk -o /dev/null -u "$AUTH" \
+                      curl -s -o /dev/null -u "$AUTH" \
                         -H "Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json" \
                         "$HARBOR_V2/$PROJECT/$REPO/manifests/$PLAT_DIGEST" 2>/dev/null
                       INDEXED=$((INDEXED + 1))
@@ -153,12 +166,12 @@ spec:
 
               # ── Also check Harbor repos not discovered via pods ────────
               echo "Checking Harbor repos not in pod list..."
-              PROXY_PROJECTS=$(curl -sk -u "$AUTH" \
+              PROXY_PROJECTS=$(curl -s -u "$AUTH" \
                 "$HARBOR_API/projects?page_size=100" | \
                 jq -r '.[] | select(.registry_id > 0) | .name' 2>/dev/null || true)
 
               for PROJECT in $PROXY_PROJECTS; do
-                UNINDEXED_REPOS=$(curl -sk -u "$AUTH" \
+                UNINDEXED_REPOS=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/$PROJECT/repositories?page_size=100" 2>/dev/null | \
                   jq -r '.[] | select(.artifact_count == 0 and .pull_count > 0) | .name' 2>/dev/null || true)
 
@@ -170,7 +183,7 @@ spec:
                   echo "$POD_IMAGES" | grep -q "$PROJECT/$REPO" 2>/dev/null && continue
 
                   REPO_ENCODED=$(echo "$REPO" | sed 's|/|%2F|g')
-                  FIRST_TAG=$(curl -sk -u "$AUTH" \
+                  FIRST_TAG=$(curl -s -u "$AUTH" \
                     "$HARBOR_V2/$PROJECT/$REPO/tags/list" 2>/dev/null | \
                     jq -r '.tags[0] // empty')
 
@@ -192,7 +205,7 @@ spec:
               CLEANED=0
 
               for PROJECT in $PROXY_PROJECTS; do
-                GC_REPOS=$(curl -sk -u "$AUTH" \
+                GC_REPOS=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/$PROJECT/repositories?page_size=100" 2>/dev/null | \
                   jq -r '.[] | select(.artifact_count > 0) | .name' 2>/dev/null || true)
 
@@ -201,7 +214,7 @@ spec:
                   REPO="${REPO_FULL#*/}"
                   REPO_ENCODED=$(echo "$REPO" | sed 's|/|%2F|g')
 
-                  GHOST_DIGESTS=$(curl -sk -u "$AUTH" \
+                  GHOST_DIGESTS=$(curl -s -u "$AUTH" \
                     "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts?page_size=50&with_tag=true" 2>/dev/null | \
                     jq -r '.[] | select(
                       (.extra_attrs.architecture == "" or .extra_attrs.architecture == null) and
@@ -211,7 +224,7 @@ spec:
                   for GHOST in $GHOST_DIGESTS; do
                     [ -z "$GHOST" ] && continue
                     echo "  Deleting ghost: $PROJECT/$REPO @${GHOST:0:20}"
-                    curl -sk -o /dev/null -u "$AUTH" \
+                    curl -s -o /dev/null -u "$AUTH" \
                       -X DELETE "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts/$GHOST" 2>/dev/null || true
                     CLEANED=$((CLEANED + 1))
                   done
@@ -248,25 +261,25 @@ spec:
               IMPORTED=0
 
               # Create cluster-images project (idempotent — 409 = already exists)
-              curl -sk -o /dev/null -u "$AUTH" \
+              curl -s -o /dev/null -u "$AUTH" \
                 -X POST "$HARBOR_API/projects" \
                 -H "Content-Type: application/json" \
                 -d '{"project_name":"cluster-images","metadata":{"public":"false","auto_scan":"true"},"storage_limit":-1}' 2>/dev/null || true
 
               # Enable auto-scan if project already existed (PUT is idempotent)
-              curl -sk -o /dev/null -u "$AUTH" \
+              curl -s -o /dev/null -u "$AUTH" \
                 -X PUT "$HARBOR_API/projects/cluster-images/metadatas/auto_scan" \
                 -H "Content-Type: application/json" \
                 -d '{"auto_scan": "true"}' 2>/dev/null || true
 
               # Register scan webhook on cluster-images (idempotent)
               CI_WEBHOOK_NAME="matrix-vulnerability-report"
-              CI_WEBHOOK_EXISTS=$(curl -sk -u "$AUTH" \
+              CI_WEBHOOK_EXISTS=$(curl -s -u "$AUTH" \
                 "$HARBOR_API/projects/cluster-images/webhook/policies" 2>/dev/null | \
                 jq -r --arg name "$CI_WEBHOOK_NAME" '.[] | select(.name == $name) | .id' 2>/dev/null || true)
               if [ -z "$CI_WEBHOOK_EXISTS" ] || [ "$CI_WEBHOOK_EXISTS" = "null" ]; then
                 echo "  Registering scan webhook on cluster-images..."
-                curl -sk -o /dev/null -u "$AUTH" \
+                curl -s -o /dev/null -u "$AUTH" \
                   -X POST "$HARBOR_API/projects/cluster-images/webhook/policies" \
                   -H "Content-Type: application/json" \
                   -d "$(jq -n --arg name "$CI_WEBHOOK_NAME" \
@@ -287,7 +300,7 @@ spec:
                 REPO_ENCODED=$(echo "$REPO_PATH" | sed 's|/|%2F|g')
 
                 # Skip if this tag already exists in cluster-images
-                EXISTING_TAGS=$(curl -sk -u "$AUTH" \
+                EXISTING_TAGS=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/cluster-images/repositories/$REPO_ENCODED/artifacts?with_tag=true&page_size=50" 2>/dev/null | \
                   jq -r '[.[].tags // [] | .[].name] | join(",")' 2>/dev/null || true)
                 case ",$EXISTING_TAGS," in
@@ -314,7 +327,7 @@ spec:
               SCAN_PROJECTS="$PROXY_PROJECTS cluster-images"
 
               for PROJECT in $SCAN_PROJECTS; do
-                INDEXED_REPOS=$(curl -sk -u "$AUTH" \
+                INDEXED_REPOS=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/$PROJECT/repositories?page_size=100" 2>/dev/null | \
                   jq -r '.[] | select(.artifact_count > 0) | .name' 2>/dev/null || true)
 
@@ -323,7 +336,7 @@ spec:
                   REPO="${REPO_FULL#*/}"
                   REPO_ENCODED=$(echo "$REPO" | sed 's|/|%2F|g')
 
-                  ARTIFACTS=$(curl -sk -u "$AUTH" \
+                  ARTIFACTS=$(curl -s -u "$AUTH" \
                     "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts?page=1&page_size=10&with_scan_overview=true&with_accessory=true" 2>/dev/null)
 
                   DIGESTS=$(echo "$ARTIFACTS" | jq -r '.[].digest // empty' 2>/dev/null || true)
@@ -344,7 +357,7 @@ spec:
                     # Trigger vulnerability scan if not yet scanned
                     if [ -z "$SCAN_STATUS" ] || [ "$SCAN_STATUS" = "null" ]; then
                       echo "  Scan: $PROJECT/$REPO"
-                      curl -sk -o /dev/null -u "$AUTH" \
+                      curl -s -o /dev/null -u "$AUTH" \
                         -X POST "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts/$DIGEST/scan" \
                         -H "Content-Type: application/json" 2>/dev/null || true
                       SCAN_COUNT=$((SCAN_COUNT + 1))
@@ -353,7 +366,7 @@ spec:
                     # Trigger SBOM generation if missing
                     if [ "$HAS_SBOM" = "0" ] || [ "$HAS_SBOM" = "null" ]; then
                       echo "  SBOM: $PROJECT/$REPO"
-                      curl -sk -o /dev/null -u "$AUTH" \
+                      curl -s -o /dev/null -u "$AUTH" \
                         -X POST "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts/$DIGEST/scan" \
                         -H "Content-Type: application/json" \
                         -d '{"scan_type":"sbom"}' 2>/dev/null || true
@@ -400,14 +413,14 @@ spec:
                   upstream-verified)   LBL_COLOR="#2E8B57" LBL_DESC="Upstream Sigstore signature verified" ;;
                   upstream-unverified) LBL_COLOR="#CD5C5C" LBL_DESC="No verifiable upstream signature found" ;;
                 esac
-                curl -sk -o /dev/null -w '' -u "$AUTH" \
+                curl -s -o /dev/null -w '' -u "$AUTH" \
                   -X POST "$HARBOR_API/labels" \
                   -H "Content-Type: application/json" \
                   -d "{\"name\":\"$LBL_NAME\",\"description\":\"$LBL_DESC\",\"color\":\"$LBL_COLOR\",\"scope\":\"g\"}" 2>/dev/null || true
               done
 
               # Fetch label IDs for later use
-              ALL_LABELS=$(curl -sk -u "$AUTH" "$HARBOR_API/labels?scope=g&page_size=100" 2>/dev/null)
+              ALL_LABELS=$(curl -s -u "$AUTH" "$HARBOR_API/labels?scope=g&page_size=100" 2>/dev/null)
               LABEL_VERIFIED_ID=$(echo "$ALL_LABELS" | jq -r '.[] | select(.name=="upstream-verified") | .id')
               LABEL_UNVERIFIED_ID=$(echo "$ALL_LABELS" | jq -r '.[] | select(.name=="upstream-unverified") | .id')
 
@@ -431,7 +444,7 @@ spec:
                 [ -z "$UPSTREAM" ] && continue
 
                 REPO_ENCODED=$(echo "$REPO" | sed 's|/|%2F|g')
-                ART_DATA=$(curl -sk -u "$AUTH" \
+                ART_DATA=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts?with_label=true&page_size=10" 2>/dev/null)
                 # Target the real artifact (amd64), not ghost artifacts
                 SIG_DIGEST=$(echo "$ART_DATA" | jq -r '
@@ -464,7 +477,7 @@ spec:
 
                 # Apply verification label to artifact
                 if [ -n "$APPLY_LABEL_ID" ]; then
-                  curl -sk -o /dev/null -u "$AUTH" \
+                  curl -s -o /dev/null -u "$AUTH" \
                     -X POST "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts/$SIG_DIGEST/labels" \
                     -H "Content-Type: application/json" \
                     -d "{\"id\":$APPLY_LABEL_ID}" 2>/dev/null || true
@@ -474,7 +487,7 @@ spec:
               # ── cluster-images: verify upstream signatures ─────────────
               # These are writable copies imported from external registries.
               # Verify upstream Sigstore signatures and apply labels.
-              CI_REPOS=$(curl -sk -u "$AUTH" \
+              CI_REPOS=$(curl -s -u "$AUTH" \
                 "$HARBOR_API/projects/cluster-images/repositories?page_size=200" 2>/dev/null | \
                 jq -r '.[].name' 2>/dev/null || true)
 
@@ -483,7 +496,7 @@ spec:
                 CI_REPO="${CI_REPO_FULL#cluster-images/}"
                 CI_REPO_ENCODED=$(echo "$CI_REPO" | sed 's|/|%2F|g')
 
-                CI_ART_DATA=$(curl -sk -u "$AUTH" \
+                CI_ART_DATA=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/cluster-images/repositories/$CI_REPO_ENCODED/artifacts?with_label=true&with_tag=true&page_size=10" 2>/dev/null)
                 CI_DIGESTS=$(echo "$CI_ART_DATA" | jq -r '.[].digest // empty' 2>/dev/null || true)
 
@@ -514,7 +527,7 @@ spec:
                     APPLY_LABEL_ID="$LABEL_UNVERIFIED_ID"
                   fi
 
-                  curl -sk -o /dev/null -u "$AUTH" \
+                  curl -s -o /dev/null -u "$AUTH" \
                     -X POST "$HARBOR_API/projects/cluster-images/repositories/$CI_REPO_ENCODED/artifacts/$CI_DIGEST/labels" \
                     -H "Content-Type: application/json" \
                     -d "{\"id\":$APPLY_LABEL_ID}" 2>/dev/null || true
@@ -522,12 +535,12 @@ spec:
               done
 
               # ── Non-proxy projects (CI/CD): sign with homelab key ──────
-              CICD_PROJECTS=$(curl -sk -u "$AUTH" \
+              CICD_PROJECTS=$(curl -s -u "$AUTH" \
                 "$HARBOR_API/projects?page_size=100" | \
                 jq -r '.[] | select((.registry_id == 0 or .registry_id == null) and .name != "library") | .name' 2>/dev/null || true)
 
               for PROJECT in $CICD_PROJECTS; do
-                SIG_REPOS=$(curl -sk -u "$AUTH" \
+                SIG_REPOS=$(curl -s -u "$AUTH" \
                   "$HARBOR_API/projects/$PROJECT/repositories?page_size=100" 2>/dev/null | \
                   jq -r '.[] | select(.artifact_count > 0) | .name' 2>/dev/null || true)
 
@@ -536,7 +549,7 @@ spec:
                   REPO="${REPO_FULL#*/}"
                   REPO_ENCODED=$(echo "$REPO" | sed 's|/|%2F|g')
 
-                  ART_DATA=$(curl -sk -u "$AUTH" \
+                  ART_DATA=$(curl -s -u "$AUTH" \
                     "$HARBOR_API/projects/$PROJECT/repositories/$REPO_ENCODED/artifacts?with_accessory=true&page_size=1" 2>/dev/null)
                   SIG_DIGEST=$(echo "$ART_DATA" | jq -r '.[0].digest // empty')
                   [ -z "$SIG_DIGEST" ] && continue

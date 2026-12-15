@@ -36,9 +36,9 @@ Badger embedded key-value store with PVC persistence:
 
 ### Image
 
-Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/jaegertracing/jaeger:<JAEGER_VERSION>`
+Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/jaegertracing/jaeger:2.16.0`
 
-Version pinned via `JAEGER_VERSION` in `.env`.
+Version pinned in `argocd_applications/monitoring/jaeger/deployment.yaml` (not in `.env` — ArgoCD deploys straight from git).
 
 ## Integration Points
 

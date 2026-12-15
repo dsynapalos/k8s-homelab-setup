@@ -1,7 +1,7 @@
 ---
 - name: Wait for node to be ready
   ansible.builtin.command:
-    cmd: "kubectl get node {{ inventory_hostname }}"
+    cmd: "kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf get node {{ inventory_hostname }}"
   register: node_check
   delegate_to: localhost
   become: false
@@ -12,7 +12,7 @@
 
 - name: Get current node labels
   ansible.builtin.command:
-    cmd: "kubectl get node {{ inventory_hostname }} -o jsonpath='{.metadata.labels}'"
+    cmd: "kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf get node {{ inventory_hostname }} -o jsonpath='{.metadata.labels}'"
   register: current_labels_json
   delegate_to: localhost
   become: false
@@ -43,7 +43,7 @@
 
 - name: Remove obsolete labels
   ansible.builtin.command:
-    cmd: "kubectl label node {{ inventory_hostname }} {{ item }}-"
+    cmd: "kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf label node {{ inventory_hostname }} {{ item }}-"
   loop: "{{ labels_to_remove }}"
   delegate_to: localhost
   become: false
@@ -51,7 +51,7 @@
 
 - name: Apply labels to control plane node (only if missing or different)
   ansible.builtin.command:
-    cmd: "kubectl label node {{ inventory_hostname }} {{ item.key }}={{ item.value }} --overwrite"
+    cmd: "kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf label node {{ inventory_hostname }} {{ item.key }}={{ item.value }} --overwrite"
   loop: "{{ node_labels | dict2items }}"
   delegate_to: localhost
   become: false
@@ -62,7 +62,7 @@
 # ── Taint management ──────────────────────────────────────────────
 - name: Get current node taints
   ansible.builtin.command:
-    cmd: "kubectl get node {{ inventory_hostname }} -o jsonpath='{.spec.taints}'"
+    cmd: "kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf get node {{ inventory_hostname }} -o jsonpath='{.spec.taints}'"
   register: current_taints_json
   delegate_to: localhost
   become: false
@@ -92,7 +92,7 @@
 
 - name: Remove obsolete taints
   ansible.builtin.command:
-    cmd: "kubectl taint nodes {{ inventory_hostname }} {{ item }}-"
+    cmd: "kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf taint nodes {{ inventory_hostname }} {{ item }}-"
   loop: "{{ taints_to_remove }}"
   delegate_to: localhost
   become: false
@@ -101,8 +101,14 @@
 
 - name: Apply desired taints
   ansible.builtin.command:
-    cmd: "kubectl taint nodes {{ inventory_hostname }} {{ item.key }}={{ item.value }}:{{ item.effect }} --overwrite"
+    cmd: "kubectl --kubeconfig /etc/kubernetes/new_cluster_admin.conf taint nodes {{ inventory_hostname }} {{ item.key }}={{ item.value }}:{{ item.effect }} --overwrite"
   loop: "{{ node_taints | default([]) }}"
   delegate_to: localhost
   become: false
-  when: node_taints | default([]) | length > 0
+  # Only when the taint is missing or has a different value/effect
+  when: >-
+    current_taints
+    | selectattr('key', 'equalto', item.key)
+    | selectattr('value', 'defined') | selectattr('value', 'equalto', item.value)
+    | selectattr('effect', 'equalto', item.effect)
+    | list | length == 0

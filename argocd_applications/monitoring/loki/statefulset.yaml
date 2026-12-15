@@ -16,6 +16,8 @@ spec:
       labels:
         app: loki
     spec:
+      securityContext:
+        fsGroup: 10001  # grafana/loki runs as UID 10001; make the PVC writable
       tolerations:
       - key: role
         operator: Equal
@@ -60,5 +62,13 @@ spec:
       - name: loki-config
         configMap:
           name: loki-config
-      - name: loki-data
-        emptyDir: {}
+  # Persistent chunks/index so the 7-day retention survives pod restarts
+  volumeClaimTemplates:
+  - metadata:
+      name: loki-data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: rook-ceph-block
+      resources:
+        requests:
+          storage: 20Gi

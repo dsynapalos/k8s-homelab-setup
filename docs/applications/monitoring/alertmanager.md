@@ -10,7 +10,7 @@ Metrics without alerting are just dashboards you'd need to watch 24/7. Alertmana
 
 ## How It's Configured
 
-**Deployment**: Single replica (`prom/alertmanager:v0.31.1`) in the `monitoring` namespace with `emptyDir` storage. This means alert state (silences, notification log) is lost on pod restart — acceptable for a homelab where alerts are transient.
+**Deployment**: Single replica (`prom/alertmanager:v0.31.1`) in the `monitoring` namespace. Alert state (silences, notification log) is stored on the `alertmanager-data` PVC (1Gi, `rook-ceph-block`, ReadWriteOnce) mounted at `/alertmanager`, so it survives pod restarts. Because the volume is RWO, the Deployment uses the `Recreate` strategy, and the pod sets `securityContext.fsGroup: 65534` (the image runs as `nobody`).
 
 **Routing**:
 - All alerts are grouped by `alertname`, `cluster`, and `service`
@@ -69,7 +69,9 @@ kubectl exec -n monitoring deploy/alertmanager -- wget -q -O- http://matrix-brid
 
 **Alerts firing but no Matrix notification**: Verify the `matrix-bridge` pod is running (sync-wave 8). Check the `matrix-bot` Secret exists. See [Matrix Bridge troubleshooting](matrix-bridge.md#troubleshooting).
 
-**Alert state lost after restart**: Expected — Alertmanager uses `emptyDir`, so silences and notification history don't survive pod restarts.
+**Alert state lost after restart**: Silences and the notification log live on the `alertmanager-data` PVC — check it is `Bound` (`kubectl -n monitoring get pvc alertmanager-data`) and mounted at `/alertmanager`.
+
+**Pod Pending during a rollout**: With an RWO volume the old pod must release it first; the Deployment uses `strategy: Recreate` for that reason. A Pending pod with a `Multi-Attach` event means the previous pod is still terminating.
 
 ## Links
 

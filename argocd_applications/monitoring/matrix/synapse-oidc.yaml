@@ -1,5 +1,7 @@
 # Synapse OIDC configuration for Keycloak integration.
-# Mounted as a supplementary config file via --config-path.
+# Rendered by the generate-config init container into /data/oidc.yaml
+# (${SYNAPSE_OIDC_CLIENT_SECRET} is substituted from the Ansible-generated
+# Secret monitoring/synapse-oidc-keycloak) and loaded via --config-path.
 # See: https://element-hq.github.io/synapse/latest/openid.html
 
 oidc_providers:
@@ -8,7 +10,7 @@ oidc_providers:
     discover: true
     issuer: "https://keycloak.k8s.local/realms/homelab"
     client_id: "synapse"
-    client_secret: "synapse-keycloak-secret"
+    client_secret: "${SYNAPSE_OIDC_CLIENT_SECRET}"
     scopes: ["openid", "profile"]
     authorization_endpoint: "https://keycloak.k8s.local/realms/homelab/protocol/openid-connect/auth"
     token_endpoint: "https://keycloak.k8s.local/realms/homelab/protocol/openid-connect/token"

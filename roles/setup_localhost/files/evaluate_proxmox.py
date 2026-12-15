@@ -7,6 +7,13 @@ PROXMOX_HOST = os.environ.get("PROXMOX_HOST")
 PROXMOX_USER = os.environ.get("PROXMOX_USER")
 PROXMOX_PASSWORD = os.environ.get("PROXMOX_PASSWORD")
 PROXMOX_VERIFY_SSL = os.environ.get("PROXMOX_VERIFY_SSL", "false").lower() == "true"
+# Optional CA bundle (PROXMOX_CA_CERT): verify the Proxmox API certificate
+# against it instead of skipping TLS verification.
+_ca_cert = os.environ.get("PROXMOX_CA_CERT", "")
+if _ca_cert:
+    if not os.path.isfile(_ca_cert):
+        sys.exit(f"PROXMOX_CA_CERT={_ca_cert} does not exist")
+    PROXMOX_VERIFY_SSL = _ca_cert
 PROXMOX_NODE = os.environ.get("PROXMOX_NODE")
 PROXMOX_STORAGE = os.environ.get("PROXMOX_STORAGE")
 IMAGE = os.environ.get("IMAGE")
@@ -31,10 +38,12 @@ except Exception as e:
     print(f"Error accessing storage: {e}")
     sys.exit(1)
 
-# Check if the Ubuntu image exists
+# Check if the Ubuntu image exists (exact volume id, not a substring match:
+# "<storage>:iso/<IMAGE>")
+expected_volid = f"{PROXMOX_STORAGE}:iso/{IMAGE}"
 image_found = False
 for item in storage_content:
-    if 'volid' in item and IMAGE in item['volid']:
+    if item.get('volid') == expected_volid:
         image_found = True
         print(f"Image '{IMAGE}' found in storage '{PROXMOX_STORAGE}' on node '{PROXMOX_NODE}'.")
         break

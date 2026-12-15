@@ -6,7 +6,6 @@ namespace: monitoring
 resources:
   - serviceaccount.yaml
   - objectbucketclaim.yaml
-  - objstore-config-template.yaml
   - thanos-receive-statefulset.yaml
   - thanos-receive-service.yaml
   - thanos-query-deployment.yaml

@@ -28,6 +28,7 @@
     - 4244:4245   # Cilium Hubble server and relay
     - 4250        # Cilium metrics
     - 10250       # kubelet API (node communication)
+    - 9100        # node-exporter (hostNetwork DaemonSet, scraped by OTel)
 
 # Common Firewall Rules - UDP ports for Cilium networking on all nodes
 - name: allow cilium vxlan and wireguard

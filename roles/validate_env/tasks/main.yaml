@@ -1,0 +1,167 @@
+# Preflight: fail fast, with one clear message, when .env is incomplete or
+# inconsistent — instead of failing 20 minutes into a run (or silently passing
+# empty strings to the Proxmox scripts: `lookup('env', X)` returns '' for an
+# unset variable, so `| default(...)` never applies to it).
+#
+# validate_env_scope: cluster (setup_cluster.yaml) | applications (setup_applications.yaml)
+
+- name: Collect feature flags
+  ansible.builtin.set_fact:
+    _flags:
+      ENABLE_ROOK: "{{ lookup('env', 'ENABLE_ROOK') }}"
+      ENABLE_CEPH: "{{ lookup('env', 'ENABLE_CEPH') }}"
+      ENABLE_CUDA: "{{ lookup('env', 'ENABLE_CUDA') }}"
+      ENABLE_ISTIO: "{{ lookup('env', 'ENABLE_ISTIO') }}"
+      ENABLE_GATEWAY_API: "{{ lookup('env', 'ENABLE_GATEWAY_API') }}"
+      ENABLE_SVELTOS: "{{ lookup('env', 'ENABLE_SVELTOS') }}"
+      ENABLE_DRAGONFLY: "{{ lookup('env', 'ENABLE_DRAGONFLY') }}"
+
+# Roles test flags both as `== 'true'` and as `| bool`. Those agree for
+# 'true'/'false'/''/'False', but not for 'True'/'yes'/'1' (`| bool` says true,
+# `== 'true'` says false), which would enable half of a feature.
+- name: Reject ambiguous feature flag values
+  ansible.builtin.assert:
+    that: _ambiguous | length == 0
+    fail_msg: >-
+      Feature flags must be exactly 'true' or 'false'. Ambiguous: {{ _ambiguous | join(', ') }}
+    quiet: true
+  vars:
+    _ambiguous: >-
+      {{ _flags | dict2items
+         | selectattr('value', 'in', ['True', 'TRUE', 'yes', 'Yes', 'YES', 'on', 'On', 'ON', '1', 'y', 'Y'])
+         | map(attribute='key') | list }}
+
+- name: Build list of required variables
+  ansible.builtin.set_fact:
+    _required_env: >-
+      {{
+        (validate_env_common)
+        + (validate_env_cluster if validate_env_scope == 'cluster' else [])
+        + (['ISTIO_VERSION', 'ISTIO_MESH_ID', 'ISTIO_CLUSTER_NAME', 'ISTIO_NETWORK']
+             if validate_env_scope == 'cluster' and _flags.ENABLE_ISTIO == 'true' else [])
+        + (['SVELTOS_VERSION'] if _flags.ENABLE_SVELTOS == 'true' else [])
+        + (['GPU_PCI_ADDRESS', 'NVIDIA_DEVICE_PLUGIN_VERSION']
+             if validate_env_scope == 'cluster' and _flags.ENABLE_CUDA == 'true' else [])
+        + (['CEPH_CSI_VERSION', 'CEPH_MONITOR', 'CEPH_FSID', 'CEPH_FS_NAME', 'CEPH_FS_POOL',
+            'CEPH_K8S_USER', 'CEPH_K8S_KEY', 'CEPH_ADMIN_KEY']
+             if validate_env_scope == 'cluster' and _flags.ENABLE_CEPH == 'true' else [])
+        + (['GATEWAY_API_VERSION']
+             if validate_env_scope == 'cluster' and _flags.ENABLE_GATEWAY_API == 'true' else [])
+        + (['KUBE_VIP_VERSION']
+             if validate_env_scope == 'cluster' and lookup('env', 'K8S_VIP') | length > 0 else [])
+      }}
+  vars:
+    validate_env_common:
+      - ARGOCD_TARGET_REVISION
+      - REPOSITORY_SSH_URL
+    validate_env_cluster:
+      - K8S_SSH_USER
+      - K8S_SSH_KEY
+      - K8S_SSH_PUB_KEY
+      - K8S_VERSION
+      - CRIO_VERSION
+      - CILIUM_VERSION
+      - CILIUM_LOADBALANCER_IPPOOL
+      - ARGOCD_VERSION
+      - UBUNTU_RELEASE_VERSION
+      - PROXMOX_API_USER
+      - PROXMOX_API_PASSWORD
+      - PROXMOX_LOCAL_STORAGE
+      - PROXMOX_STORAGE
+      - VM_GATEWAY
+      - VM_NAMESERVER
+      - VM_NET_BRIDGE
+      - VM_NET_MODEL
+      - REPOSITORY_TOKEN
+
+- name: Check required variables are set
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "Missing or empty in .env: {{ _missing | join(', ') }}"
+    quiet: true
+  vars:
+    _missing: "{{ _required_env | reject('in', _set_vars) | list }}"
+    _set_vars: >-
+      {%- set present = [] -%}
+      {%- for v in _required_env if lookup('env', v) | length > 0 -%}
+        {%- set _ = present.append(v) -%}
+      {%- endfor -%}
+      {{ present }}
+
+# Optional: verify the Proxmox API certificate against a CA bundle
+- name: Check PROXMOX_CA_CERT file exists when set
+  ansible.builtin.assert:
+    that: lookup('env', 'PROXMOX_CA_CERT') is file
+    fail_msg: "PROXMOX_CA_CERT={{ lookup('env', 'PROXMOX_CA_CERT') }} is not a readable file (PEM bundle of each host's /etc/pve/pve-root-ca.pem)"
+    quiet: true
+  when:
+    - validate_env_scope == 'cluster'
+    - lookup('env', 'PROXMOX_CA_CERT') | length > 0
+
+# Thanos stores blocks in a Rook ObjectBucketClaim, and Harbor, Keycloak,
+# Matrix and Dragonfly use the rook-ceph-block StorageClass. External CephFS
+# (ENABLE_CEPH) can be added on top, but cannot replace Rook.
+- name: Require Rook-Ceph storage
+  ansible.builtin.assert:
+    that: _flags.ENABLE_ROOK == 'true'
+    fail_msg: >-
+      ENABLE_ROOK must be 'true': the platform depends on Rook block storage
+      (rook-ceph-block) and Rook object storage (Thanos ObjectBucketClaim).
+      ENABLE_CEPH=true adds an external CephFS StorageClass but does not replace Rook.
+    quiet: true
+  when: validate_env_scope == 'cluster'
+
+- name: Check per-host VM settings
+  ansible.builtin.assert:
+    that: _incomplete | length == 0
+    fail_msg: >-
+      Incomplete VM settings in .env for: {{ _incomplete | join('; ') }}.
+      Each host in inventory/k8s.yaml needs its <HOST>_IP, _CPU, _MEM_MB and _DISK_GB variables.
+    quiet: true
+  vars:
+    _incomplete: >-
+      {%- set bad = [] -%}
+      {%- for h in groups['proxmox'] | default([]) -%}
+        {%- set vm = hostvars[h].vm_provision -%}
+        {%- set empty = [] -%}
+        {%- for k in ['ip', 'cpu', 'memory_mb', 'disk_gb', 'proxmox_cluster'] if (vm[k] | default('') | string | length) == 0 -%}
+          {%- set _ = empty.append(k) -%}
+        {%- endfor -%}
+        {%- if empty -%}{%- set _ = bad.append(h ~ ' (' ~ empty | join(', ') ~ ')') -%}{%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+  when: validate_env_scope == 'cluster'
+
+- name: Check Proxmox connection details for every cluster in use
+  ansible.builtin.assert:
+    that: _incomplete | length == 0
+    fail_msg: >-
+      Proxmox cluster(s) used by inventory hosts lack an API host or node name: {{ _incomplete | join(', ') }}
+      (PROXMOX_API_HOST_<n> / PROXMOX_NODE_<n>).
+    quiet: true
+  vars:
+    _in_use: "{{ groups['proxmox'] | default([]) | map('extract', hostvars, ['vm_provision', 'proxmox_cluster']) | unique | list }}"
+    _incomplete: >-
+      {%- set bad = [] -%}
+      {%- for c in _in_use -%}
+        {%- set px = proxmox_cluster[c] | default({}) -%}
+        {%- if (px.proxmox_api_host | default('')) | length == 0 or (px.proxmox_node | default('')) | length == 0 -%}
+          {%- set _ = bad.append(c) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+  when: validate_env_scope == 'cluster'
+
+# Child Application CRs are read by ArgoCD straight from git, so their
+# repoURL cannot be templated from .env. Catch a fork that changed
+# REPOSITORY_SSH_URL without updating the manifests.
+- name: Check Application CRs point at REPOSITORY_SSH_URL
+  ansible.builtin.assert:
+    that: (_manifest_repo | regex_replace('\.git$', '')) == (lookup('env', 'REPOSITORY_SSH_URL') | regex_replace('\.git$', ''))
+    fail_msg: >-
+      The ArgoCD Application CRs use repoURL {{ _manifest_repo }}, but REPOSITORY_SSH_URL is
+      {{ lookup('env', 'REPOSITORY_SSH_URL') }}. For a fork, update the manifests:
+      git grep -l '{{ _manifest_repo }}' | xargs sed -i 's#{{ _manifest_repo }}#<your repo url>#g'
+    quiet: true
+  vars:
+    _manifest_repo: "{{ (lookup('file', playbook_dir + '/roles/bootstrap_applications/files/cluster-apps_manifest.yaml') | from_yaml).spec.source.repoURL }}"

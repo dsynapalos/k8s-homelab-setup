@@ -11,7 +11,7 @@ spec:
   ttlSecondsAfterFinished: 300
   template:
     spec:
-      serviceAccountName: matrix
+      serviceAccountName: matrix-bootstrap
       restartPolicy: OnFailure
       tolerations:
       - key: role

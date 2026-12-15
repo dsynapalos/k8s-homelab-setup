@@ -5,6 +5,8 @@ metadata:
   namespace: monitoring
 spec:
   replicas: 1
+  strategy:
+    type: Recreate  # RWO volume: the old pod must release it first
   selector:
     matchLabels:
       app: alertmanager
@@ -13,6 +15,8 @@ spec:
       labels:
         app: alertmanager
     spec:
+      securityContext:
+        fsGroup: 65534  # prom/alertmanager runs as nobody
       tolerations:
       - key: role
         operator: Equal
@@ -44,4 +48,5 @@ spec:
         configMap:
           name: alertmanager-config
       - name: storage
-        emptyDir: {}
+        persistentVolumeClaim:
+          claimName: alertmanager-data
