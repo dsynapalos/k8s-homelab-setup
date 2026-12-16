@@ -1,0 +1,110 @@
+# Adds the clients of homelab-realm.json that the live realm lacks.
+#
+# --import-realm only imports a realm that does not exist yet, so a client
+# added to homelab-realm.json never reaches a cluster whose realm was imported
+# before. After every sync, this Job creates each missing client through the
+# admin API, with its ${..._OIDC_CLIENT_SECRET} placeholder filled from the
+# keycloak-oidc-clients Secret. Existing clients are left untouched (changes
+# made in the Admin Console stay), the same as the first import.
+#
+# It logs in as the bootstrap admin from the keycloak-admin Secret. If that
+# admin was replaced, put the new admin's credentials into that Secret.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-client-sync
+  namespace: security
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  ttlSecondsAfterFinished: 300
+  activeDeadlineSeconds: 900
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      tolerations:
+      - key: role
+        operator: Equal
+        value: infra
+        effect: NoSchedule
+      containers:
+      - name: client-sync
+        image: harbor.k8s.local/dockerhub-cache/library/alpine:3.24
+        command:
+        - /bin/sh
+        - -c
+        - |
+          set -eu -o pipefail
+          apk add --no-cache curl jq >/dev/null
+          # Verify Keycloak's TLS against the homelab CA bundle (trust-manager).
+          export CURL_CA_BUNDLE=/etc/ssl/certs/homelab/ca-certificates.crt
+          KC=https://keycloak.k8s.local
+          REALM=homelab
+
+          echo "Waiting for realm $REALM..."
+          until curl -sf "$KC/realms/$REALM/.well-known/openid-configuration" >/dev/null; do
+            sleep 10
+          done
+
+          if ! TOKEN=$(curl -sf "$KC/realms/master/protocol/openid-connect/token" \
+              -d grant_type=password -d client_id=admin-cli \
+              --data-urlencode "username=$KC_ADMIN_USERNAME" \
+              --data-urlencode "password=$KC_ADMIN_PASSWORD" | jq -er .access_token); then
+            echo "Admin login failed: the keycloak-admin Secret must hold a master-realm admin" >&2
+            exit 1
+          fi
+
+          # One client per line, placeholders filled from the environment.
+          jq -c '.clients[] | walk(if type == "string" then gsub("\\$\\{(?<v>[A-Z0-9_]+)\\}"; $ENV[.v] // error("environment variable \(.v) is not set")) else . end)' \
+            /realm/homelab-realm.json > /tmp/clients.jsonl
+
+          while read -r CLIENT; do
+            ID=$(printf '%s' "$CLIENT" | jq -r .clientId)
+            FOUND=$(curl -sf -H "Authorization: Bearer $TOKEN" \
+              "$KC/admin/realms/$REALM/clients?clientId=$ID" | jq length)
+            if [ "$FOUND" -gt 0 ]; then
+              echo "$ID: exists, left unchanged"
+              continue
+            fi
+            printf '%s' "$CLIENT" | curl -sf -X POST -H "Authorization: Bearer $TOKEN" \
+              -H 'Content-Type: application/json' --data-binary @- \
+              "$KC/admin/realms/$REALM/clients"
+            echo "$ID: created"
+          done < /tmp/clients.jsonl
+        env:
+        - name: KC_ADMIN_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-admin
+              key: username
+        - name: KC_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-admin
+              key: password
+        envFrom:
+        - secretRef:
+            name: keycloak-oidc-clients
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: realm
+          mountPath: /realm
+          readOnly: true
+        - name: homelab-ca
+          mountPath: /etc/ssl/certs/homelab
+          readOnly: true
+      volumes:
+      - name: realm
+        configMap:
+          name: keycloak-realm-homelab
+      - name: homelab-ca
+        configMap:
+          name: homelab-ca-bundle

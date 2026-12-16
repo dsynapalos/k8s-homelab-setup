@@ -321,35 +321,16 @@
   delegate_to: localhost
   become: false
 
-- name: create Hubble Ingress
+# hubble.k8s.local is served by oauth2-proxy (argocd_applications/security/
+# oauth2-proxy), which adds a Keycloak login. Remove the Ingress this role used
+# to create, so the two do not claim the same host.
+- name: remove the old Hubble Ingress
   kubernetes.core.k8s:
-    state: present
-    definition:
-      apiVersion: networking.k8s.io/v1
-      kind: Ingress
-      metadata:
-        name: hubble-ui-ingress
-        namespace: kube-system
-        annotations:
-          kubernetes.io/ingress.class: cilium
-          cert-manager.io/cluster-issuer: homelab-ca-issuer
-          ingress.cilium.io/force-https: "enabled"
-      spec:
-        tls:
-        - hosts:
-          - hubble.k8s.local
-          secretName: hubble-ui-tls
-        rules:
-        - host: hubble.k8s.local
-          http:
-            paths:
-            - path: /
-              pathType: Prefix
-              backend:
-                service:
-                  name: hubble-ui
-                  port:
-                    number: 80
+    state: absent
+    api_version: networking.k8s.io/v1
+    kind: Ingress
+    name: hubble-ui-ingress
+    namespace: kube-system
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
   when: inventory_hostname == 'k8s-control-1'
   delegate_to: localhost

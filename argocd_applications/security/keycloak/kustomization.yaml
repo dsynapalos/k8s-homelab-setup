@@ -9,6 +9,7 @@ resources:
   - deployment.yaml
   - service.yaml
   - ingress.yaml
+  - client-sync-job.yaml
 
 configMapGenerator:
   - name: keycloak-realm-homelab

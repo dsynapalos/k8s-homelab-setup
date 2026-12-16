@@ -231,7 +231,7 @@ Deploys Cilium CNI via Helm with full kube-proxy replacement:
 - Creates a `CiliumLoadBalancerIPPool` from the configured CIDR
 - Creates per-node `CiliumL2AnnouncementPolicy` on worker nodes (ARP/NDP for LoadBalancer IPs)
 - Patches CoreDNS with a `*.k8s.local` rewrite rule to resolve Ingress hostnames to the Cilium Ingress ClusterIP internally (enables OIDC backchannel calls without separate internal URLs)
-- Creates the Hubble UI Ingress (both modes)
+- Removes the Hubble UI Ingress that older versions created in `kube-system` (`hubble.k8s.local` is now published by oauth2-proxy, behind a Keycloak login)
 - When Cilium was installed for the first time (no release existed before): restarts CRI-O on every node and restarts all non-hostNetwork pods to pick up Cilium networking. Upgrades leave running pods alone
 
 **Bootstrap timing**: During first boot, Harbor mirrors are unreachable (CoreDNS needs Cilium, Cilium needs images). Two OS-level tunings prevent this from stalling the install:

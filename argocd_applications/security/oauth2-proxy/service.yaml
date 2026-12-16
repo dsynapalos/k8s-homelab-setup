@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: oauth2-proxy
+  namespace: security
+  labels:
+    app: oauth2-proxy
+spec:
+  selector:
+    app: oauth2-proxy
+  ports:
+  - name: hubble
+    port: 4180
+    targetPort: hubble
+  - name: jaeger
+    port: 4181
+    targetPort: jaeger
+  - name: loki
+    port: 4182
+    targetPort: loki
+  - name: thanos
+    port: 4183
+    targetPort: thanos

@@ -102,8 +102,8 @@ The Deployment mounts the ConfigMap at `/opt/keycloak/data/import/` and starts K
 Import behaviour:
 
 - **First boot only** — Keycloak uses the `IGNORE_EXISTING` strategy (hardcoded, not configurable): the realm is created on first boot and skipped on subsequent restarts as long as a realm with the same name exists.
-- **Realm-level only** — `--import-realm` creates the realm and its roles but does **not** overwrite existing users, clients, or settings. Manual changes made via the Admin Console are preserved.
-- **Adding clients** — To declare OIDC clients as code, add entries to the `clients` array in `homelab-realm.json` and re-sync via ArgoCD. Keycloak will import new clients but leave existing ones untouched.
+- **Clients added later** — because the realm is skipped once it exists, a client added to `homelab-realm.json` would never reach a running cluster. The `keycloak-client-sync` Job (`client-sync-job.yaml`, an ArgoCD PostSync hook) closes that gap: after every sync of the Keycloak app it logs in as the bootstrap admin (`keycloak-admin` Secret), and creates through the admin API each client of the JSON that the live realm lacks, with its `${..._OIDC_CLIENT_SECRET}` placeholder filled from `keycloak-oidc-clients`. Existing clients are left untouched, so changes made in the Admin Console stay.
+- **Users, roles and realm settings** are not synced: users created in the Admin Console stay, and a changed role or realm setting in the JSON only applies to a new realm.
 - **Breaking change to realm config** — If roles or realm settings need to change, delete the `homelab` realm via the Admin Console or `kcadm.sh delete realms/homelab`, then restart the pod. The import will recreate it with the updated JSON.
 
 ### Role Model
@@ -162,7 +162,7 @@ Keycloak exposes health endpoints on management port 9000:
 
 ### OIDC Client Integration
 
-OIDC clients are declared in `homelab-realm.json` and imported automatically with the realm. Their `secret` fields are placeholders (`"secret": "${GRAFANA_OIDC_CLIENT_SECRET}"` etc.) that Keycloak resolves from the container environment during `--import-realm`, so the generated values never appear in git. All four clients are pre-configured:
+OIDC clients are declared in `homelab-realm.json` and imported automatically with the realm. Their `secret` fields are placeholders (`"secret": "${GRAFANA_OIDC_CLIENT_SECRET}"` etc.) that Keycloak resolves from the container environment during `--import-realm`, so the generated values never appear in git. All five clients are pre-configured:
 
 | Client | Realm | Protocol Mappers | Role Mapping |
 |--------|-------|------------------|--------------|
@@ -170,6 +170,7 @@ OIDC clients are declared in `homelab-realm.json` and imported automatically wit
 | `argocd` | homelab | `roles` + `groups` (realm roles → both claims) | `cluster-admins` → `role:admin`, others → `role:readonly` |
 | `synapse` | homelab | `roles` (realm roles → `roles` claim) | Authentication only (no role mapping — bot user created via admin API) |
 | `harbor` | homelab | `realm-roles` (realm roles → `roles` claim) | `cluster-admins` → Harbor admin (via `oidc_admin_group`), others → standard user |
+| `oauth2-proxy` | homelab | `audience` (adds `oauth2-proxy` to `aud`), plus the `basic` scope for `sub` | Login for Hubble, Jaeger, Loki and Thanos Query: any realm role (`cluster-reviewers` and up), see [oauth2-proxy](oauth2-proxy.md) |
 
 **Grafana** reads the `roles` claim via `GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH` (JMESPath expression) to map Keycloak roles to Grafana org roles. Configuration is in env vars in the Grafana Deployment.
 
@@ -179,7 +180,7 @@ OIDC clients are declared in `homelab-realm.json` and imported automatically wit
 
 Grafana, ArgoCD, and Synapse all use external HTTPS URLs (`https://keycloak.k8s.local/...`) for OIDC endpoints. In-cluster resolution works via a CoreDNS rewrite rule (see [Networking](../../infrastructure/networking.md#coredns-rewrite)) that maps `*.k8s.local` to the Cilium Ingress ClusterIP. TLS verification uses the homelab CA certificate distributed by [trust-manager](trust-manager.md) — each service mounts the `homelab-ca-bundle` ConfigMap. No TLS verification is skipped.
 
-**To add a new OIDC client**: Add an entry to the `clients` array in `homelab-realm.json` with a `${<NAME>_OIDC_CLIENT_SECRET}` placeholder, generate the secret in `roles/bootstrap_oidc_secrets` (add it to `keycloak-oidc-clients` and to a Secret in the consumer's namespace), configure the service's OIDC settings, and sync via ArgoCD. If the homelab realm already exists, delete it first so `--import-realm` recreates it with the new client.
+**To add a new OIDC client**: Add an entry to the `clients` array in `homelab-realm.json` with a `${<NAME>_OIDC_CLIENT_SECRET}` placeholder, add the secret to the generated defaults in `roles/bootstrap_oidc_secrets` (stored secrets win, so only the new key is generated) and to a Secret in the consumer's namespace, configure the service's OIDC settings, and run `setup-applications.py`. On a running cluster the `keycloak-client-sync` Job creates the client after the sync; a new realm imports it directly. List `basic` in `defaultClientScopes`: since Keycloak 25 it carries the `sub` claim, and a client created through the admin API gets only the scopes it lists.
 
 ## Troubleshooting
 
@@ -247,6 +248,8 @@ kubectl describe certificate keycloak-db-server -n security
 kcadm.sh delete realms/homelab
 kubectl rollout restart deployment/keycloak -n security
 ```
+
+**A client from `homelab-realm.json` is missing in the realm**: check the sync Job's log right after a sync (`kubectl -n security logs job/keycloak-client-sync`; it is deleted once it succeeds). `Admin login failed` means the `keycloak-admin` Secret no longer holds a master-realm admin (see the next entry): put a current admin's username and password into it, then sync the Keycloak app again. `environment variable … is not set` means the client's secret is missing from `keycloak-oidc-clients`: run `setup-applications.py`.
 
 **Admin login not working**: The bootstrap credentials come from the `keycloak-admin` Secret (`kubectl -n security get secret keycloak-admin -o jsonpath='{.data.password}' | base64 -d`) and are one-shot — they only apply on first boot when no admin user exists. If you created a personal admin and deleted the bootstrap `admin` user, they no longer apply.
 

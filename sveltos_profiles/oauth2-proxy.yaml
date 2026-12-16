@@ -1,0 +1,18 @@
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: oauth2-proxy
+spec:
+  clusterSelector:
+    matchLabels:
+      cluster: homelab
+  syncMode: Continuous
+  dependsOn:
+    - keycloak
+    - trust-manager
+    - harbor
+  policyRefs:
+    - kind: ConfigMap
+      name: sveltos-app-oauth2-proxy
+      namespace: projectsveltos
+      deploymentType: Remote

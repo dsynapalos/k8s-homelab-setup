@@ -39,7 +39,7 @@ Thanos is deployed as five distinct components:
 - Fans out queries to both Thanos Receive (real-time) and Thanos Store (historical)
 - Deduplicates by `receive_replica` and `prometheus_replica` labels (`prometheus_replica` is set by the OTel gateway's API server pipeline to the gateway pod name, because every gateway pod scrapes the API server)
 - This is what Grafana connects to as its datasource
-- Exposed via Cilium Ingress at `https://thanos.k8s.local` (HTTP redirects to HTTPS)
+- Exposed at `https://thanos.k8s.local` (HTTP redirects to HTTPS), behind a Keycloak login from [oauth2-proxy](../security/oauth2-proxy.md), which owns the Ingress and its certificate. Grafana queries the internal Service
 
 ### Thanos Ruler (StatefulSet)
 - Evaluates Prometheus-format alerting and recording rules against Thanos Query
@@ -47,7 +47,7 @@ Thanos is deployed as five distinct components:
 - Rules loaded from a ConfigMap (`thanos-ruler-alert-rules`) via `--rule-file` glob
 - Discoverable by Thanos Query as a store (gRPC port 10901) so rule evaluation results are queryable
 - Exposes an HTTP UI (port 10902) showing rule evaluation status
-- External alert links point to `http://thanos.k8s.local` via `--alert.query-url`
+- External alert links point to `http://thanos.k8s.local` via `--alert.query-url` (they open after the Keycloak login)
 - Storage: `rook-ceph-block` PVC (1Gi) for rule evaluation WAL data
 
 ### Thanos Compactor (StatefulSet)

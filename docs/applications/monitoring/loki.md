@@ -54,7 +54,7 @@ Version pinned in `argocd_applications/monitoring/loki/statefulset.yaml` (not in
 
   All pipelines export via `otlp_http` to Loki’s native OTLP endpoint (`/otlp`). Loki automatically maps OTel resource attributes to index labels — no `resource/loki` processor is needed.
 
-- **Ingress**: Available at `https://loki.k8s.local` via Cilium ingress with TLS from cert-manager.
+- **Ingress**: Available at `https://loki.k8s.local`, behind a Keycloak login from [oauth2-proxy](../security/oauth2-proxy.md), which owns the Ingress and its certificate. Grafana and the OTel Collector use the internal Service and do not go through the login.
 - **Prometheus scraping**: Service annotated with `prometheus.io/scrape: "true"` for Loki's own metrics.
 
 ## Troubleshooting

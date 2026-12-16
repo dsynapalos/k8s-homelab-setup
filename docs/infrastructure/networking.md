@@ -358,7 +358,7 @@ ArgoCD runs in insecure mode (`server.insecure: "true"` in `argocd-cmd-params-cm
 
 ### Hubble UI TLS
 
-The Hubble UI Ingress (created by the `bootstrap_cillium` role in the infrastructure stage) includes the cert-manager annotation. Since cert-manager deploys later (via ArgoCD in the application stage), the certificate is provisioned after cert-manager starts. Until then, Hubble UI is accessible via HTTP.
+`hubble.k8s.local` is published by [oauth2-proxy](../applications/security/oauth2-proxy.md) (platform tier), together with Jaeger, Loki and Thanos Query, behind a Keycloak login. Its Ingress and certificate come with that app, so the Hubble UI is reachable once the platform tier is up. `bootstrap_cillium` no longer creates an Ingress for it, and removes the one older versions created in `kube-system`.
 
 ### Boundary with Istio mTLS
 

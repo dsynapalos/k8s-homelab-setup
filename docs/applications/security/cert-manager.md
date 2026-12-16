@@ -129,8 +129,10 @@ Istio's built-in CA (istiod/citadel) manages SPIFFE identities and workload cert
 | `grafana-tls` | `monitoring` | `grafana.k8s.local` | Grafana dashboards |
 | `matrix-tls` | `monitoring` | `matrix.k8s.local` | Matrix Synapse |
 | `prometheus-tls` | `monitoring` | `prometheus.k8s.local` | Prometheus UI |
-| `thanos-query-tls` | `monitoring` | `thanos.k8s.local` | Thanos Query |
-| `hubble-ui-tls` | `kube-system` | `hubble.k8s.local` | Hubble UI |
+| `hubble-tls` | `security` | `hubble.k8s.local` | Hubble UI (via oauth2-proxy) |
+| `jaeger-tls` | `security` | `jaeger.k8s.local` | Jaeger UI (via oauth2-proxy) |
+| `loki-tls` | `security` | `loki.k8s.local` | Loki API (via oauth2-proxy) |
+| `thanos-tls` | `security` | `thanos.k8s.local` | Thanos Query (via oauth2-proxy) |
 | `harbor-tls` | `harbor` | `harbor.k8s.local` | Harbor Registry |
 | `keycloak-tls` | `security` | `keycloak.k8s.local` | Keycloak IAM |
 | `keycloak-db-server-tls` | `security` | `keycloak-db-rw.security.svc` | Keycloak PostgreSQL (CNPG) |

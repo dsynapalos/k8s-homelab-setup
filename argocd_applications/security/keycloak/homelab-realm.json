@@ -173,6 +173,40 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "oauth2-proxy",
+      "name": "OAuth2 Proxy",
+      "description": "Login for Hubble, Jaeger, Loki and Thanos Query (security/oauth2-proxy)",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${OAUTH2_PROXY_OIDC_CLIENT_SECRET}",
+      "redirectUris": [
+        "https://hubble.k8s.local/oauth2/callback",
+        "https://jaeger.k8s.local/oauth2/callback",
+        "https://loki.k8s.local/oauth2/callback",
+        "https://thanos.k8s.local/oauth2/callback"
+      ],
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "defaultClientScopes": ["basic", "profile", "email", "roles"],
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "oauth2-proxy",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "internationalizationEnabled": false

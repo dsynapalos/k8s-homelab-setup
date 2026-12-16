@@ -3,8 +3,9 @@
 #
 # Generates, once, the credentials that used to be committed in plaintext:
 #   - Keycloak bootstrap admin password
-#   - OIDC client secrets for grafana, argocd, synapse and harbor
+#   - OIDC client secrets for grafana, argocd, synapse, harbor and oauth2-proxy
 #   - Grafana local admin password
+#   - the oauth2-proxy cookie secret
 # and pre-creates the Secrets every consumer reads, before ArgoCD (or Sveltos)
 # deploys the apps. Same pattern as bootstrap_harbor_secret: generated on the
 # first run, read back and re-used on every later run (idempotent).
@@ -38,20 +39,24 @@
     - { name: keycloak-oidc-clients, namespace: security }
     - { name: keycloak-admin, namespace: security }
     - { name: grafana-admin, namespace: monitoring }
+    - { name: oauth2-proxy, namespace: security }
   loop_control:
     label: "{{ item.namespace }}/{{ item.name }}"
   register: existing_credentials
   no_log: true
 
+# Client secrets: the stored ones win, so only a client added since the last
+# run (a key missing from the Secret) gets a new secret.
 - name: Generate missing credentials
   ansible.builtin.set_fact:
     _oidc_clients_data: >-
-      {{ existing_credentials.results[0].resources[0].data
-         if existing_credentials.results[0].resources | length > 0 else
-         {'GRAFANA_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
+      {{ {'GRAFANA_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
           'ARGOCD_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
           'SYNAPSE_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
-          'HARBOR_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode} }}
+          'HARBOR_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
+          'OAUTH2_PROXY_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode}
+         | combine(existing_credentials.results[0].resources[0].data
+                   if existing_credentials.results[0].resources | length > 0 else {}) }}
     _keycloak_admin_data: >-
       {{ existing_credentials.results[1].resources[0].data
          if existing_credentials.results[1].resources | length > 0 else
@@ -62,6 +67,11 @@
          if existing_credentials.results[2].resources | length > 0 else
          {'username': 'admin' | b64encode,
           'password': lookup('password', '/dev/null length=32 chars=ascii_letters,digits') | b64encode} }}
+    # 32 bytes: oauth2-proxy needs a 16, 24 or 32 byte cookie secret (AES).
+    _oauth2_proxy_cookie_secret: >-
+      {{ existing_credentials.results[3].resources[0].data['cookie-secret']
+         if existing_credentials.results[3].resources | length > 0 else
+         lookup('password', '/dev/null length=32 chars=ascii_letters,digits') | b64encode }}
   no_log: true
 
 # Keycloak imports these as ${..._OIDC_CLIENT_SECRET} placeholders in
@@ -176,4 +186,22 @@
       oidc_verify_cert: true
       oidc_auto_onboard: true
       oidc_user_claim: preferred_username
+  no_log: true
+
+# oauth2-proxy (security namespace) logs users in for Hubble, Jaeger, Loki and
+# Thanos Query. All four proxies share the client and the cookie secret.
+- name: Create oauth2-proxy client and cookie secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: oauth2-proxy
+        namespace: security
+      type: Opaque
+      data:
+        client-secret: "{{ _oidc_clients_data.OAUTH2_PROXY_OIDC_CLIENT_SECRET }}"
+        cookie-secret: "{{ _oauth2_proxy_cookie_secret }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
   no_log: true

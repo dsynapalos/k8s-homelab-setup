@@ -6,7 +6,6 @@ namespace: monitoring
 resources:
   - statefulset.yaml
   - service.yaml
-  - ingress.yaml
 
 configMapGenerator:
   - name: loki-config

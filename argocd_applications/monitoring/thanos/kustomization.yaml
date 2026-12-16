@@ -10,7 +10,6 @@ resources:
   - thanos-receive-service.yaml
   - thanos-query-deployment.yaml
   - thanos-query-service.yaml
-  - thanos-query-ingress.yaml
   - thanos-store-statefulset.yaml
   - thanos-store-service.yaml
   - thanos-compactor-statefulset.yaml

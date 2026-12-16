@@ -1,0 +1,237 @@
+# One pod, one oauth2-proxy container per UI: oauth2-proxy routes by path
+# only, so a single instance cannot pick the upstream by hostname. Each
+# container reads the shared settings from oauth2-proxy.cfg and adds its own
+# port, callback URL and upstream.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oauth2-proxy
+  namespace: security
+  labels:
+    app: oauth2-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oauth2-proxy
+  template:
+    metadata:
+      labels:
+        app: oauth2-proxy
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+      - key: role
+        operator: Equal
+        value: platform
+        effect: NoSchedule
+      containers:
+      - name: hubble
+        image: harbor.k8s.local/quay-cache/oauth2-proxy/oauth2-proxy:v7.15.6
+        args:
+        - --config=/etc/oauth2-proxy/oauth2-proxy.cfg
+        - --http-address=0.0.0.0:4180
+        - --redirect-url=https://hubble.k8s.local/oauth2/callback
+        - --upstream=http://hubble-ui.kube-system.svc.cluster.local:80
+        env:
+        - name: OAUTH2_PROXY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: client-secret
+        - name: OAUTH2_PROXY_COOKIE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: cookie-secret
+        ports:
+        - name: hubble
+          containerPort: 4180
+        readinessProbe:
+          httpGet:
+            path: /oauth2/ready
+            port: hubble
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /oauth2/ping
+            port: hubble
+          periodSeconds: 30
+        resources:
+          requests:
+            cpu: 5m
+            memory: 24Mi
+          limits:
+            memory: 96Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/oauth2-proxy
+          readOnly: true
+        - name: homelab-ca
+          mountPath: /etc/ssl/certs/homelab
+          readOnly: true
+      - name: jaeger
+        image: harbor.k8s.local/quay-cache/oauth2-proxy/oauth2-proxy:v7.15.6
+        args:
+        - --config=/etc/oauth2-proxy/oauth2-proxy.cfg
+        - --http-address=0.0.0.0:4181
+        - --redirect-url=https://jaeger.k8s.local/oauth2/callback
+        - --upstream=http://jaeger.monitoring.svc.cluster.local:16686
+        env:
+        - name: OAUTH2_PROXY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: client-secret
+        - name: OAUTH2_PROXY_COOKIE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: cookie-secret
+        ports:
+        - name: jaeger
+          containerPort: 4181
+        readinessProbe:
+          httpGet:
+            path: /oauth2/ready
+            port: jaeger
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /oauth2/ping
+            port: jaeger
+          periodSeconds: 30
+        resources:
+          requests:
+            cpu: 5m
+            memory: 24Mi
+          limits:
+            memory: 96Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/oauth2-proxy
+          readOnly: true
+        - name: homelab-ca
+          mountPath: /etc/ssl/certs/homelab
+          readOnly: true
+      - name: loki
+        image: harbor.k8s.local/quay-cache/oauth2-proxy/oauth2-proxy:v7.15.6
+        args:
+        - --config=/etc/oauth2-proxy/oauth2-proxy.cfg
+        - --http-address=0.0.0.0:4182
+        - --redirect-url=https://loki.k8s.local/oauth2/callback
+        - --upstream=http://loki.monitoring.svc.cluster.local:3100
+        env:
+        - name: OAUTH2_PROXY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: client-secret
+        - name: OAUTH2_PROXY_COOKIE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: cookie-secret
+        ports:
+        - name: loki
+          containerPort: 4182
+        readinessProbe:
+          httpGet:
+            path: /oauth2/ready
+            port: loki
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /oauth2/ping
+            port: loki
+          periodSeconds: 30
+        resources:
+          requests:
+            cpu: 5m
+            memory: 24Mi
+          limits:
+            memory: 96Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/oauth2-proxy
+          readOnly: true
+        - name: homelab-ca
+          mountPath: /etc/ssl/certs/homelab
+          readOnly: true
+      - name: thanos
+        image: harbor.k8s.local/quay-cache/oauth2-proxy/oauth2-proxy:v7.15.6
+        args:
+        - --config=/etc/oauth2-proxy/oauth2-proxy.cfg
+        - --http-address=0.0.0.0:4183
+        - --redirect-url=https://thanos.k8s.local/oauth2/callback
+        - --upstream=http://thanos-query.monitoring.svc.cluster.local:9090
+        env:
+        - name: OAUTH2_PROXY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: client-secret
+        - name: OAUTH2_PROXY_COOKIE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy
+              key: cookie-secret
+        ports:
+        - name: thanos
+          containerPort: 4183
+        readinessProbe:
+          httpGet:
+            path: /oauth2/ready
+            port: thanos
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /oauth2/ping
+            port: thanos
+          periodSeconds: 30
+        resources:
+          requests:
+            cpu: 5m
+            memory: 24Mi
+          limits:
+            memory: 96Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/oauth2-proxy
+          readOnly: true
+        - name: homelab-ca
+          mountPath: /etc/ssl/certs/homelab
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: oauth2-proxy-config
+      - name: homelab-ca
+        configMap:
+          name: homelab-ca-bundle

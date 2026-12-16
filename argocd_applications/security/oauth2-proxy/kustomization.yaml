@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: security
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+
+# Settings shared by the four proxies; the hash suffix rolls the Deployment
+# when they change.
+configMapGenerator:
+  - name: oauth2-proxy-config
+    files:
+      - oauth2-proxy.cfg
+    options:
+      labels:
+        app: oauth2-proxy

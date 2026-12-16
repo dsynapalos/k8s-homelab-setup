@@ -46,7 +46,7 @@ Version pinned in `argocd_applications/monitoring/jaeger/deployment.yaml` (not i
 
 - **OTel Collector**: The gateway DaemonSet's traces pipeline exports OTLP gRPC to `jaeger.monitoring.svc.cluster.local:4317`. Applications emit traces to the node-agent DaemonSet (host ports 4317/4318), which forwards them via the gateway to Jaeger.
 - **Grafana**: Jaeger datasource provisioned automatically via ConfigMap (`jaeger-datasource.yaml`). Accessible at `http://jaeger.monitoring.svc.cluster.local:16686`.
-- **Ingress**: Available at `https://jaeger.k8s.local` via Cilium ingress with TLS from cert-manager.
+- **Ingress**: Available at `https://jaeger.k8s.local`, behind a Keycloak login from [oauth2-proxy](../security/oauth2-proxy.md), which owns the Ingress and its certificate. Grafana queries the internal Service and does not go through the login.
 - **Prometheus scraping**: Service annotated with `prometheus.io/scrape: "true"` on port 8888 for Jaeger's own metrics.
 
 ## Troubleshooting
