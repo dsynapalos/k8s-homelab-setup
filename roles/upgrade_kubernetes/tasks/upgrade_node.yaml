@@ -1,0 +1,376 @@
+---
+# Node maintenance for one node (k8s_upgrade_host), included once per node,
+# in turn, from main.yaml: a new Kubernetes minor (kubeadm upgrade node,
+# kubelet) and/or a new CRI-O minor.
+#
+# A CRI-O minor upgrade cannot be done under running pods: on the first start
+# of a new minor, CRI-O removes every container of the node, one by one. On a
+# node running Ceph daemons next to pods with RBD volumes, the daemons go
+# first, the remaining containers hang in uninterruptible I/O and CRI-O never
+# finishes starting. So the packages are installed with service (re)starts
+# suppressed and the node is rebooted instead: policy-rc.d covers
+# invoke-rc.d/deb-systemd-invoke, a runtime mask (gone after the reboot)
+# covers the old cri-o package's postrm, which calls `systemctl try-restart`,
+# and NEEDRESTART_SUSPEND keeps needrestart from restarting the kubelet.
+#
+# Reads and polling waits use kubectl with --request-timeout, not k8s_info:
+# the Kubernetes Python client sets no read timeout, so a request sent to an
+# API server just before the VIP moves away (control-plane reboots) waits
+# for an answer forever, and the retries never run.
+
+- name: Maintain {{ k8s_upgrade_host }}
+  when: hostvars[k8s_upgrade_host].k8s_node_maintenance | bool
+  vars:
+    k8s_host_k8s_upgrade: "{{ hostvars[k8s_upgrade_host].k8s_node_upgrade | bool }}"
+    k8s_host_crio_upgrade: "{{ hostvars[k8s_upgrade_host].k8s_crio_upgrade | bool }}"
+  block:
+    # The annotation lets a re-run after a failure uncordon the node even
+    # when it needs no further maintenance.
+    - name: Cordon {{ k8s_upgrade_host }}
+      kubernetes.core.k8s:
+        state: patched
+        kind: Node
+        name: "{{ k8s_upgrade_host }}"
+        definition:
+          metadata:
+            annotations:
+              cluster-setup/upgrade-cordoned: "true"
+          spec:
+            unschedulable: true
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+      delegate_to: localhost
+      become: false
+      register: k8s_cordon
+      retries: 5
+      delay: 10
+      until: k8s_cordon is success
+
+    - name: Upgrade kubeadm on {{ k8s_upgrade_host }}
+      ansible.builtin.apt:
+        name: kubeadm
+        state: latest
+        update_cache: true
+        allow_change_held_packages: true
+      delegate_to: "{{ k8s_upgrade_host }}"
+      become: true
+      register: k8s_node_kubeadm_pkg
+      retries: 5
+      delay: 10
+      until: k8s_node_kubeadm_pkg is success
+      when: k8s_host_k8s_upgrade and k8s_upgrade_host != 'k8s-control-1'
+
+    # On a control plane this also upgrades its static pods (API server,
+    # controller manager, scheduler, etcd), which needs the running kubelet;
+    # on a worker it rewrites the kubelet config.
+    - name: kubeadm upgrade node on {{ k8s_upgrade_host }}
+      ansible.builtin.command:
+        cmd: kubeadm upgrade node
+      delegate_to: "{{ k8s_upgrade_host }}"
+      become: true
+      when: k8s_host_k8s_upgrade and k8s_upgrade_host != 'k8s-control-1'
+
+    # needrestart (Ubuntu) restarts services with outdated binaries after apt
+    # runs, with systemctl, so policy-rc.d does not stop it.
+    - name: Install the new packages on {{ k8s_upgrade_host }} without restarting services
+      delegate_to: "{{ k8s_upgrade_host }}"
+      become: true
+      environment:
+        NEEDRESTART_SUSPEND: "1"
+      block:
+        - name: Keep package scripts from (re)starting services on {{ k8s_upgrade_host }}
+          ansible.builtin.copy:
+            dest: /usr/sbin/policy-rc.d
+            content: "#!/bin/sh\n# upgrade_kubernetes: services start after the reboot\nexit 101\n"
+            mode: '0755'
+
+        - name: Keep CRI-O from restarting until the reboot on {{ k8s_upgrade_host }}
+          ansible.builtin.command: systemctl mask --runtime crio.service
+          when: k8s_host_crio_upgrade
+
+        - name: Upgrade CRI-O to {{ CRIO_VERSION }} on {{ k8s_upgrade_host }}
+          ansible.builtin.apt:
+            name: cri-o
+            state: latest
+            update_cache: true
+            allow_change_held_packages: true
+          register: k8s_node_crio_pkg
+          retries: 5
+          delay: 10
+          until: k8s_node_crio_pkg is success
+          when: k8s_host_crio_upgrade
+
+        - name: Upgrade the kubelet to {{ K8S_VERSION }} on {{ k8s_upgrade_host }}
+          ansible.builtin.apt:
+            name: kubelet
+            state: latest
+            update_cache: true
+            allow_change_held_packages: true
+          register: k8s_node_kubelet_pkg
+          retries: 5
+          delay: 10
+          until: k8s_node_kubelet_pkg is success
+          when: k8s_host_k8s_upgrade
+
+        - name: Keep cri-o, kubeadm and kubelet held on {{ k8s_upgrade_host }}
+          ansible.builtin.dpkg_selections:
+            name: "{{ item }}"
+            selection: hold
+          loop: [cri-o, kubeadm, kubelet]
+      always:
+        - name: Allow services to start again on {{ k8s_upgrade_host }}
+          ansible.builtin.file:
+            path: /usr/sbin/policy-rc.d
+            state: absent
+
+    # A shutdown stops the node's containers, Ceph mons and OSDs included,
+    # while it unmounts the pods' RBD volumes, and an unmount flushes to
+    # Ceph. When the node holds the mon quorum (all mons on one worker), that
+    # flush can never finish and the shutdown hangs until the VM is reset.
+    # So on a node that runs a Ceph mon or OSD, the pods with Ceph volumes
+    # are moved to other nodes first (the node is cordoned), while Ceph is
+    # still up. Elsewhere they stay and wait for the node: moving them would
+    # push a tier's pods onto its remaining nodes, which may not hold them.
+    # DaemonSet pods would come back on this node, and a pod without an owner
+    # would not come back at all: both are left alone. The grace period is
+    # capped at 2 minutes: CloudNativePG
+    # gives its pods 30, and an instance that is still starting can use them
+    # all. A database stopped that way recovers from its WAL on the next node.
+    - name: Read the persistent volumes
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, /etc/kubernetes/new_cluster_admin.conf, --request-timeout=20s,
+               get, persistentvolumes, -o, json]
+      delegate_to: localhost
+      become: false
+      register: k8s_upgrade_pvs
+      changed_when: false
+      retries: 5
+      delay: 10
+      until: k8s_upgrade_pvs is success
+
+    - name: Read the pods on {{ k8s_upgrade_host }}
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, /etc/kubernetes/new_cluster_admin.conf, --request-timeout=20s,
+               get, pods, --all-namespaces, "--field-selector=spec.nodeName={{ k8s_upgrade_host }}", -o, json]
+      delegate_to: localhost
+      become: false
+      register: k8s_upgrade_pods
+      changed_when: false
+      retries: 5
+      delay: 10
+      until: k8s_upgrade_pods is success
+
+    - name: Find the pods to move off {{ k8s_upgrade_host }}
+      ansible.builtin.set_fact:
+        k8s_ceph_volume_pods: >-
+          {%- set pods = (k8s_upgrade_pods.stdout | from_json)['items'] -%}
+          {%- set ceph_daemons = pods
+                | map(attribute='metadata.labels') | map('default', {})
+                | map(attribute='app', default='')
+                | select('in', ['rook-ceph-mon', 'rook-ceph-osd']) | list -%}
+          {%- set claims = {} -%}
+          {%- for pv in (k8s_upgrade_pvs.stdout | from_json)['items']
+                if pv.spec.csi is defined and pv.spec.claimRef is defined
+                   and pv.spec.csi.driver is search('[.]csi[.]ceph[.]com$') -%}
+            {%- set _ = claims.update({pv.spec.claimRef.namespace ~ '/' ~ pv.spec.claimRef.name: pv.metadata.name}) -%}
+          {%- endfor -%}
+          {%- set found = [] -%}
+          {%- for pod in (pods if ceph_daemons else [])
+                if pod.status.phase not in ['Succeeded', 'Failed']
+                   and pod.metadata.deletionTimestamp is not defined
+                   and pod.metadata.ownerReferences | default([]) | length > 0
+                   and 'DaemonSet' not in pod.metadata.ownerReferences | map(attribute='kind') -%}
+            {%- set pvs = [] -%}
+            {%- for volume in pod.spec.volumes | default([]) if volume.persistentVolumeClaim is defined -%}
+              {%- set claim = pod.metadata.namespace ~ '/' ~ volume.persistentVolumeClaim.claimName -%}
+              {%- if claim in claims -%}{%- set _ = pvs.append(claims[claim]) -%}{%- endif -%}
+            {%- endfor -%}
+            {%- if pvs -%}
+              {%- set _ = found.append({'namespace': pod.metadata.namespace, 'name': pod.metadata.name, 'pvs': pvs}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ found | to_json }}
+
+    - name: Move the pods with Ceph volumes off {{ k8s_upgrade_host }}
+      kubernetes.core.k8s:
+        state: absent
+        kind: Pod
+        namespace: "{{ item.namespace }}"
+        name: "{{ item.name }}"
+        delete_options:
+          gracePeriodSeconds: 120
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+      loop: "{{ k8s_ceph_volume_pods | from_json }}"
+      loop_control:
+        label: "{{ item.namespace }}/{{ item.name }}"
+      delegate_to: localhost
+      become: false
+      register: k8s_ceph_pod_delete
+      retries: 5
+      delay: 10
+      until: k8s_ceph_pod_delete is success
+
+    # The attach/detach controller removes a VolumeAttachment once the kubelet
+    # has unmounted the volume and unmapped the RBD device; on a loaded cluster
+    # that took up to 11 minutes after the unmount. If they stay, the node is
+    # not rebooted: the run stops with the node cordoned, and a re-run resumes
+    # its maintenance.
+    - name: Wait for the Ceph volumes to be detached from {{ k8s_upgrade_host }}
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, /etc/kubernetes/new_cluster_admin.conf, --request-timeout=20s,
+               get, volumeattachments.storage.k8s.io, -o, json]
+      vars:
+        k8s_moved_pvs: "{{ k8s_ceph_volume_pods | from_json | map(attribute='pvs') | flatten }}"
+      delegate_to: localhost
+      become: false
+      register: k8s_upgrade_vas
+      changed_when: false
+      until: >-
+        k8s_upgrade_vas is success
+        and ((k8s_upgrade_vas.stdout | from_json)['items']
+             | selectattr('spec.nodeName', 'equalto', k8s_upgrade_host)
+             | selectattr('spec.source.persistentVolumeName', 'defined')
+             | selectattr('spec.source.persistentVolumeName', 'in', k8s_moved_pvs)
+             | list | length) == 0
+      retries: 90
+      delay: 10
+      when: k8s_ceph_volume_pods | from_json | length > 0
+
+    # Fire and forget: the connection drops with the reboot. The reboot module
+    # is not used because it does not document delegate_to support.
+    - name: Reboot {{ k8s_upgrade_host }}
+      ansible.builtin.shell: sleep 2 && systemctl reboot
+      async: 1
+      poll: 0
+      delegate_to: "{{ k8s_upgrade_host }}"
+      become: true
+
+    - name: Wait for {{ k8s_upgrade_host }} to go down
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[k8s_upgrade_host].ansible_host }}"
+        port: 22
+        state: stopped
+        timeout: 600
+      delegate_to: localhost
+      become: false
+
+    - name: Wait for {{ k8s_upgrade_host }} to come back
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[k8s_upgrade_host].ansible_host }}"
+        port: 22
+        state: started
+        delay: 10
+        timeout: 900
+      delegate_to: localhost
+      become: false
+
+    - name: Read the kubelet and CRI-O versions on {{ k8s_upgrade_host }}
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, "-f=${Package}=${Version}\n", kubelet, cri-o]
+      delegate_to: "{{ k8s_upgrade_host }}"
+      register: k8s_node_versions
+      changed_when: false
+      retries: 10
+      delay: 10
+      until: k8s_node_versions is success
+
+    - name: Wait for {{ k8s_upgrade_host }} to be Ready on the new versions
+      vars:
+        k8s_node_pkg: "{{ dict(k8s_node_versions.stdout_lines | map('split', '=')) }}"
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, /etc/kubernetes/new_cluster_admin.conf, --request-timeout=20s,
+               get, node, "{{ k8s_upgrade_host }}", -o, json]
+      delegate_to: localhost
+      become: false
+      register: k8s_upgraded_node
+      changed_when: false
+      until: >-
+        k8s_upgraded_node is success
+        and (k8s_upgraded_node.stdout | from_json).status.nodeInfo.kubeletVersion
+            == 'v' ~ (k8s_node_pkg['kubelet'] | regex_replace('-.*$', ''))
+        and (k8s_upgraded_node.stdout | from_json).status.nodeInfo.containerRuntimeVersion
+            .startswith('cri-o://' ~ (k8s_node_pkg['cri-o'] | regex_replace('-.*$', '')))
+        and ((k8s_upgraded_node.stdout | from_json).status.conditions
+             | selectattr('type', 'equalto', 'Ready')
+             | selectattr('status', 'equalto', 'True') | list | length) > 0
+      retries: 60
+      delay: 10
+
+    - name: Uncordon {{ k8s_upgrade_host }}
+      kubernetes.core.k8s:
+        state: patched
+        kind: Node
+        name: "{{ k8s_upgrade_host }}"
+        definition:
+          metadata:
+            annotations:
+              cluster-setup/upgrade-cordoned: null
+          spec:
+            unschedulable: false
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+      delegate_to: localhost
+      become: false
+      register: k8s_uncordon
+      retries: 5
+      delay: 10
+      until: k8s_uncordon is success
+
+    # Give the node's pods (e.g. Ceph mons and OSDs) time to come back before
+    # the next node goes down. Pods that do not recover (a crash loop that
+    # predates the upgrade) only delay the next node by up to 10 minutes.
+    - name: Wait for the pods on {{ k8s_upgrade_host }} to be ready
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, /etc/kubernetes/new_cluster_admin.conf, --request-timeout=20s,
+               get, pods, --all-namespaces, "--field-selector=spec.nodeName={{ k8s_upgrade_host }}", -o, json]
+      delegate_to: localhost
+      become: false
+      register: k8s_node_pods
+      changed_when: false
+      until: >-
+        k8s_node_pods is success
+        and ((k8s_node_pods.stdout | from_json)['items']
+             | rejectattr('status.phase', 'equalto', 'Succeeded')
+             | rejectattr('metadata.deletionTimestamp', 'defined')
+             | map(attribute='status.conditions') | map('default', [])
+             | map('selectattr', 'type', 'equalto', 'Ready')
+             | map('selectattr', 'status', 'equalto', 'True')
+             | map('list') | reject | list | length) == 0
+      retries: 60
+      delay: 10
+      ignore_errors: true
+
+    - name: Report pods on {{ k8s_upgrade_host }} that are not ready
+      ansible.builtin.debug:
+        msg: >-
+          {%- set names = [] -%}
+          {%- for pod in ((k8s_node_pods.stdout | from_json)['items'] if k8s_node_pods.rc | default(1) == 0 else [])
+                if pod.status.phase != 'Succeeded' and pod.metadata.deletionTimestamp is not defined -%}
+            {%- if (pod.status.conditions | default([]) | selectattr('type', 'equalto', 'Ready')
+                    | selectattr('status', 'equalto', 'True') | list | length) == 0 -%}
+              {%- set _ = names.append(pod.metadata.namespace ~ '/' ~ pod.metadata.name) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          Not ready after 10 minutes, continuing with the next node: {{ names | join(', ') }}
+      when: k8s_node_pods is failed
+
+# A previous run cordoned this node and failed before uncordoning it.
+- name: Uncordon {{ k8s_upgrade_host }} after an interrupted maintenance
+  kubernetes.core.k8s:
+    state: patched
+    kind: Node
+    name: "{{ k8s_upgrade_host }}"
+    definition:
+      metadata:
+        annotations:
+          cluster-setup/upgrade-cordoned: null
+      spec:
+        unschedulable: false
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  delegate_to: localhost
+  become: false
+  register: k8s_late_uncordon
+  retries: 5
+  delay: 10
+  until: k8s_late_uncordon is success
+  when:
+    - not hostvars[k8s_upgrade_host].k8s_node_maintenance | bool
+    - hostvars[k8s_upgrade_host].k8s_upgrade_cordoned | bool

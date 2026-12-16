@@ -18,6 +18,10 @@ rules:
   - replicationcontrollers
   - replicationcontrollers/status
   - resourcequotas
+  # kubelet_stats extra_metadata_labels k8s.volume.type reads the PVC and
+  # its PV; without these it skips the volume metrics of every PVC
+  - persistentvolumeclaims
+  - persistentvolumes
   verbs: ["get", "list", "watch"]
 - apiGroups: ["discovery.k8s.io"]
   resources:

@@ -9,7 +9,7 @@
 # from the downward API. This avoids duplicate metrics.
 #
 # Scraped metrics are forwarded via OTLP to the platform gateway
-# (otel-collector-cluster) which writes them to Thanos. The otlp/gateway
+# (otel-collector-cluster) which writes them to Thanos. The otlp_grpc/gateway
 # exporter is defined in otel-node-base-config.yaml.
 
 receivers:
@@ -171,12 +171,8 @@ receivers:
             - action: labeldrop
               regex: 'node_role_kubernetes_io_.*|node_kubernetes_io_.*'
 
+# Batching happens in the otlp_grpc/gateway exporter (otel-node-base-config.yaml).
 processors:
-  batch:
-    send_batch_size: 1024
-    send_batch_max_size: 2048
-    timeout: 5s
-
   filter:
     error_mode: ignore
     metrics:
@@ -189,5 +185,5 @@ service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch, filter]
-      exporters: [otlp/gateway]
+      processors: [filter]
+      exporters: [otlp_grpc/gateway]

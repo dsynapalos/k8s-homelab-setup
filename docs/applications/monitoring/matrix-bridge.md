@@ -21,11 +21,11 @@ Generates the Alertmanager receiver config file from the `matrix-bot` Secret:
 - Reads `user-id`, `access-token`, and `room-id` from the Secret
 - Writes `/config/config.yml` using a quoted heredoc (`<< 'CONFIGEOF'`) to preserve Go template syntax, then `sed` substitutes credentials into YAML-quoted values
 - Generates full receiver config including `http.port`, `matrix` credentials, `room-mapping`, and `templating` (emoji-based severity formatting: ℹ️ Info, ⚠️ Warning, 🚨 Critical, ✅ Resolved)
-- Uses `alpine:3.21` (no runtime dependencies needed)
+- Uses `alpine:3.24` (no runtime dependencies needed)
 
 ### Container 1: `alertmanager` (port 3000)
 
-- Image: `metio/matrix-alertmanager-receiver:2026.2.11`
+- Image: `metio/matrix-alertmanager-receiver:2026.12.9`
 - Invoked with `--config-path /config/config.yml` CLI argument
 - Reads config from the init container's generated `/config/config.yml`
 - Translates Alertmanager webhook payloads into emoji-formatted HTML messages
@@ -33,7 +33,7 @@ Generates the Alertmanager receiver config file from the `matrix-bot` Secret:
 
 ### Container 2: `harbor` (port 3001)
 
-- Image: `python:3.12-alpine`
+- Image: `python:3.15-alpine3.25`
 - Runs `harbor-webhook-handler.py` from a ConfigMap mount
 - Receives Harbor `SCANNING_COMPLETED` webhook events
 - **Filters**: Only sends notifications for **Critical** severity — all other severities are silently dropped

@@ -12,7 +12,7 @@ spec:
   sources:
     - repoURL: https://helm.goharbor.io
       chart: harbor
-      targetRevision: 1.18.2
+      targetRevision: 1.20.0
       helm:
         releaseName: harbor
         valuesObject:

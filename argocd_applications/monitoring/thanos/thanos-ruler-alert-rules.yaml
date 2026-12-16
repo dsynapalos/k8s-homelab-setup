@@ -3,11 +3,11 @@ groups:
     interval: 30s
     rules:
       - alert: GPUHighTemperature
-        expr: DCGM_FI_DEV_GPU_TEMP > 60
+        expr: DCGM_FI_DEV_GPU_TEMP_CELSIUS > 60
         for: 5m
         labels:
           severity: warning
           component: gpu
         annotations:
           summary: "GPU {{ $labels.gpu }} temperature is high"
-          description: "GPU {{ $labels.gpu }} on host {{ $labels.Hostname }} has temperature {{ $value }}°C (threshold: 50°C)"
+          description: "GPU {{ $labels.gpu }} on host {{ $labels.hostname }} has temperature {{ $value }}°C (threshold: 60°C)"

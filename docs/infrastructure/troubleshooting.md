@@ -81,7 +81,7 @@ cilium status --wait
 | Ubuntu autoinstall (target) | `apt.conf` + `late-commands` | `Acquire::Retries "5"` during install, persisted as `Acquire::Retries "3"` post-install |
 | Ansible `apt` tasks | `retries: 5`, `delay: 10` | Package installs, upgrades, GPG key downloads |
 | Ansible `get_url`/`kubernetes.core.k8s` (remote URLs) | `retries: 5`, `delay: 15` | ArgoCD manifests, Gateway API CRDs |
-| Ansible `helm_repository` | `retries: 5`, `delay: 15` | Cilium, Sveltos, Ceph CSI chart repos (Istio charts come from an OCI registry) |
+| Ansible `helm_repository` | `retries: 5`, `delay: 15` | Cilium, Istio, Sveltos, Ceph CSI chart repos |
 | Ansible `helm` installs | `retries: 5`, `delay: 15` | All Helm chart deployments |
 
 **Autoinstall stuck in "network send update change" loop**: On Proxmox with virtio NICs, subiquity's network controller can get stuck re-processing link-state change events from the vNIC — visible in the VM console as repeated `start subiquity network send update change enp6s18` / `finish` messages. The autoinstall ISO includes `early-commands` that run before subiquity probes network devices: they bring the NIC up, acquire a DHCP lease via `dhclient`, and verify DNS resolution. By the time subiquity starts, the interface is already stable and configured.
@@ -140,6 +140,24 @@ If a provisioning run fails with network errors despite retries, check:
 - Check that the node can reach the API server: `nc -zv <control-plane-ip> 6443`
 - Firewall: ensure port 6443 is open on the control plane
 
+**Kubernetes upgrade stops with "K8S_VERSION=… but … runs Kubernetes …"**:
+- kubeadm upgrades one minor version at a time and cannot downgrade: set `K8S_VERSION` (and `CRIO_VERSION`) to the next minor of the running cluster and run `setup-clusters.py` once per minor. See [Configuration — Kubernetes Version and Upgrades](configuration.md#kubernetes-version-and-upgrades)
+- A run that failed halfway can be repeated: `kubeadm upgrade apply` is skipped once `kubeadm-config` reports the target version, and only nodes whose kubelet or CRI-O minor still differs are maintained
+
+**Node NotReady after a CRI-O upgrade, `crio` stuck in `activating`**:
+- Cause: CRI-O was restarted into a new minor version under running pods (e.g. by hand, or by `apt upgrade` without `policy-rc.d`). On its first start, a new minor removes every container of the node one by one; when the node runs Ceph mons/OSDs, Ceph goes down first, the remaining containers with RBD volumes hang in uninterruptible I/O (`ps -eo stat,args | awk '$1 ~ /^D/'`), and CRI-O waits on them forever. Meanwhile the NotReady node's Ceph pods get evicted, so Ceph stays down cluster-wide
+- Recovery: hard-reset the affected VMs (`qm reset <vmid>` on the Proxmox host; a clean shutdown hangs on the blocked I/O). After the boot, finish the interrupted package install without restarting CRI-O: `printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d && sudo chmod 755 /usr/sbin/policy-rc.d && sudo dpkg --configure -a; sudo rm /usr/sbin/policy-rc.d`, then `sudo apt-mark hold cri-o`. Ceph and the evicted pods come back once the node is Ready
+- Prevention: the `upgrade_kubernetes` role installs new CRI-O minors with service restarts suppressed and reboots the node instead, one node at a time
+
+**`setup-clusters.py` stops progressing at a Kubernetes task while a control plane reboots** (no `FAILED - RETRYING` lines, the task never ends):
+- Cause: the Kubernetes Python client behind `kubernetes.core` sets no read timeout. A request sent to an API server just before it restarts (a control-plane reboot or `kubeadm upgrade apply`), before the VIP moves to another control plane, or before the API server stalls, never gets an answer, so the task's retries never start. The upgrade's polling waits use `kubectl --request-timeout` to avoid this; one-shot calls can still be caught
+- Recovery: kill the hung module process on the control machine (`pgrep -af AnsiballZ_k8s` and `kill <pid>`). The attempt fails and the task's retries take over
+
+**Node reboot hangs on `Job var-lib-kubelet-plugins-kubernetes.io-csi-rook-ceph.rbd.csi….mount/stop running`** (VM console; kernel `task umount blocked for more than 122 seconds`):
+- Cause: the node was shut down with pods holding RBD volumes while it also ran the Ceph mons (all of them, so no quorum is left) or the only OSDs of the volumes' placement groups. systemd stops the Ceph containers while it unmounts the volumes, and the unmount waits for a flush that Ceph can no longer accept
+- Recovery: hard-reset the VM (`qm reset <vmid>` on the Proxmox host); Ceph comes back with the node. The blocked writes were from pods that had already stopped
+- Prevention: before it reboots a node that runs a Ceph mon or OSD, `upgrade_kubernetes` deletes the pods with Ceph volumes (the node is cordoned, so they restart elsewhere) and waits for their VolumeAttachments to disappear. For a manual reboot of such a node, do the same: `kubectl cordon <node>`, delete those pods, check `kubectl get volumeattachments | grep <node>` is empty, then reboot
+
 **kubeconfig not found on localhost**:
 - The playbook fetches it from `/etc/kubernetes/admin.conf` on the control plane to `/etc/kubernetes/new_cluster_admin.conf` (the file every role uses), then copies it to `~/.kube/config` (mode `0600`)
 - Check SSH connectivity to the control plane node
@@ -158,7 +176,8 @@ If a provisioning run fails with network errors despite retries, check:
 
 **kube-vip not deploying on new cluster**:
 - Ensure `K8S_VIP` is set in `.env` (not empty)
-- kube-vip is only deployed when `admin.conf` does not exist on the primary control plane — if the cluster was previously initialized, kube-vip is skipped
+- kube-vip is only deployed when `admin.conf` does not exist on the primary control plane — if the cluster was previously initialized without it, kube-vip is skipped (an existing kube-vip is updated in place)
+- kube-vip v1.x exits at startup with `vip_subnet must be set` when the manifest still uses the pre-v0.9 `vip_cidr` variable
 
 **kube-vip deployed but API unreachable via VIP**:
 - Check leader election: `kubectl get lease plndr-cp-lock -n kube-system -o yaml`
@@ -174,7 +193,7 @@ If a provisioning run fails with network errors despite retries, check:
 - kube-vip defaults to in-cluster auth (service account token), which doesn't exist for static pods. The `vip_kubeconfig` environment variable must be set to point kube-vip at the mounted kubeconfig file (`/etc/kubernetes/admin.conf`).
 - Check the static pod manifest at `/etc/kubernetes/manifests/kube-vip.yaml` for the `vip_kubeconfig` env var.
 
-**kube-vip works on control-1 but not control-2**:
+**kube-vip works on `k8s-control-1` but not on another control plane**:
 - `kubeadm join --control-plane` creates `admin.conf` but NOT `super-admin.conf`. If both nodes mount `super-admin.conf`, kube-vip on secondary nodes will fail with a file-not-found error.
 - The template uses a Jinja2 conditional: `inventory_hostname == 'k8s-control-1'` → `super-admin.conf`, all others → `admin.conf`.
 

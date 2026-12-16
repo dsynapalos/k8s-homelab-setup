@@ -22,7 +22,7 @@ spec:
       - operator: Exists
       containers:
       - name: otel-collector
-        image: harbor.k8s.local/dockerhub-cache/otel/opentelemetry-collector-contrib:0.145.0
+        image: harbor.k8s.local/dockerhub-cache/otel/opentelemetry-collector-contrib:0.167.0
         args:
           - '--config=file:/etc/otelcol/otel-node-base-config.yaml'
           - '--config=file:/etc/otelcol/otel-node-metrics-pipeline.yaml'

@@ -1,4 +1,4 @@
-# Logs pipeline: filelog receiver → OTLP forward to gateway.
+# Logs pipeline: file_log receiver → OTLP forward to gateway.
 #
 # Merged into the node-agent base config at startup. Collects container
 # logs from the node-local /var/log/pods directory. Kubernetes metadata
@@ -8,7 +8,7 @@
 # (otel-collector-cluster) which writes them to Loki.
 
 receivers:
-  filelog:
+  file_log:
     include:
       - /var/log/pods/*/*/*.log
     exclude:
@@ -56,15 +56,8 @@ receivers:
       - type: remove
         field: attributes.time
 
-processors:
-  batch/logs:
-    send_batch_size: 1024
-    send_batch_max_size: 2048
-    timeout: 5s
-
 service:
   pipelines:
     logs:
-      receivers: [filelog]
-      processors: [batch/logs]
-      exporters: [otlp/gateway]
+      receivers: [file_log]
+      exporters: [otlp_grpc/gateway]

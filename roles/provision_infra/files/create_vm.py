@@ -259,8 +259,11 @@ def main():
         params["machine"] = machine_type
 
     # Disk parameter: mirror UI by using scsi0 on local-lvm with size in GiB
-    # This is the OS disk (appears as /dev/sda in the VM)
-    params["scsi0"] = f"{storage}:{disk_size}"
+    # This is the OS disk (appears as /dev/sda in the VM). discard=on lets the
+    # guest's weekly fstrim return deleted blocks (old container images) to a
+    # thin pool; without it a thin volume only grows, and a full pool pauses
+    # every VM on it with an I/O error.
+    params["scsi0"] = f"{storage}:{disk_size},discard=on"
 
     # Secondary disks: attach additional disks for Rook-Ceph storage, etc.
     # These appear as /dev/sdb, /dev/sdc, etc. inside the VM

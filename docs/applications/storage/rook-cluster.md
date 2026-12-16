@@ -12,7 +12,9 @@ This is what actually stores data for Matrix (Synapse DB), Thanos (metric blocks
 
 ## How It's Configured
 
-**Ceph version**: v19.2.3 (Squid stable)
+**Ceph version**: v20.2.5 (Tentacle stable)
+
+**CephX key rotation** (`security.cephx.daemon`): `keyRotationPolicy: KeyGeneration`, `keyGeneration: 2` — the Rook quick-resolution for CVE-2025-30156. Ceph ≥ 19.2.6/20.2.4 reports `HEALTH_ERR` until the daemon keys are rotated, so the rotation was applied in the same change as the Tentacle image. Daemon keys now use `aes256k`; CSI and rbd-mirror keys are not rotated and stay on `aes` (node kernels < 7.0). Check progress with `kubectl get cephcluster -n rook-ceph rook-ceph -o jsonpath='{.status.cephx}'`. `disruptionManagement.pgHealthCheckTimeout` was removed — Rook 1.21 documents it as having no effect.
 
 **Multi-node replication**: All pools use 2-way replication with `failureDomain: host`, ensuring data survives the loss of an entire worker node. MON quorum (3 instances) and MGR standby provide control-plane redundancy for Ceph itself.
 
@@ -131,6 +133,10 @@ The `not-ready` and `unreachable` tolerations ensure Ceph pods stay running duri
 
 These are normal and expected:
 - `MON_CLOCK_SKEW` — minor clock drift between nodes (resolve with NTP if persistent)
+- `AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE` — for 2–3 hours after the CVE-2025-30156 daemon key rotation (`security.cephx.daemon.keyGeneration`), until the old rotating service keys expire. ArgoCD shows `rook-ceph-cluster` as **Degraded** meanwhile (it maps `HEALTH_WARN` to Degraded); it clears on its own
+- `AUTH_INSECURE_CLIENT_KEY_TYPE`, `AUTH_INSECURE_KEYS_ALLOWED`, `AUTH_INSECURE_KEYS_CREATABLE` — permanent: the CSI keys (`client.csi-*`) are pinned to the `aes` key type (`security.cephx.csi.keyType: aes`), because `aes256k` kernel mounts need Linux 7.0+ and the nodes run Ubuntu 24.04's 6.8. These three are muted in the CephCluster (`spec.healthCheck.muteHealthWarning`, sticky mutes), so they show up as `(muted: ...)` and don't degrade health. Removing an entry does not unmute it: run `ceph health unmute <CODE>`
+
+Not muted, but tuned: `MON_DISK_LOW`. The mon store lives under `dataDirHostPath` on the node's root disk, next to the container images. Ceph warns below 30% free by default, while the kubelet only garbage-collects images above 85% used, so a node that has pulled a few upgrades would warn with plenty of room left. `spec.cephConfig.mon.mon_data_avail_warn: "10"` moves the warning below the kubelet's GC threshold (critical stays at 5%). If it fires, the node's images or logs are not being cleaned up: check `df -h /` on the node.
 
 ## Integration Points
 

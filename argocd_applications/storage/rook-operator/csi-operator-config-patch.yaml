@@ -8,6 +8,8 @@ metadata:
 spec:
   driverSpecDefaults:
     controllerPlugin:
+      # Was CSI_PROVISIONER_REPLICAS in rook-ceph-operator-config (< v1.20)
+      replicas: 1
       tolerations:
         - key: role
           operator: Equal

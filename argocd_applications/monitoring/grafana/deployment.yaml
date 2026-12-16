@@ -25,7 +25,7 @@ spec:
         effect: NoSchedule
       containers:
         - name: grafana
-          image: harbor.k8s.local/dockerhub-cache/grafana/grafana:12.3.3
+          image: harbor.k8s.local/dockerhub-cache/grafana/grafana:13.4.0
           imagePullPolicy: IfNotPresent
           env:
             - name: GF_SERVER_ROOT_URL
@@ -73,6 +73,11 @@ spec:
               value: "true"
             - name: GF_AUTH_DISABLE_LOGIN_FORM
               value: "true"
+            # Since 13.2 the Prometheus/Loki/Jaeger data sources are bundled
+            # plugins that would update from grafana.com on every pod start
+            # (no persistent volume); keep the versions shipped in the image.
+            - name: GF_PLUGINS_PREINSTALL_AUTO_UPDATE
+              value: "false"
           ports:
             - containerPort: 3000
               name: http-grafana

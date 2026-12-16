@@ -1,7 +1,16 @@
+# On a running cluster, stop early if K8S_VERSION is not a valid upgrade step
+- include_role:
+    name: upgrade_kubernetes
+    tasks_from: check.yaml
+
 - include_role:
     name: setup_os
 
 - include_tasks: bootstrap_kubeadm.yaml
+
+# Running cluster with a new K8S_VERSION: kubeadm upgrade, control planes first
+- include_role:
+    name: upgrade_kubernetes
 
 - include_tasks: fetch_kubeconfig.yaml
 

@@ -24,10 +24,18 @@ receivers:
         endpoint: "0.0.0.0:4318"
 
 exporters:
-  otlp/gateway:
+  otlp_grpc/gateway:
     endpoint: "otel-collector-cluster.monitoring.svc.cluster.local:4317"
     tls:
       insecure: true
+    # Exporter-level batching for every node pipeline (replaces the
+    # deprecated batch processor that each pipeline used to carry).
+    sending_queue:
+      batch:
+        sizer: items
+        min_size: 1024
+        max_size: 2048
+        flush_timeout: 5s
 
 service:
   extensions: [health_check]

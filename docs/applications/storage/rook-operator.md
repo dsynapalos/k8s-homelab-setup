@@ -12,25 +12,25 @@ This is a prerequisite for all in-cluster persistent storage: block volumes, sha
 
 ## How It's Configured
 
-**Deployment**: Pulled directly from upstream Rook v1.19.1 example manifests (CRDs, common resources, CSI operator, Rook operator) with a single ConfigMap patch for cluster-specific tuning.
+**Deployment**: Pulled directly from upstream Rook v1.21.4 example manifests (CRDs, common resources, CSI operator, Rook operator) with patches for cluster-specific tuning (operator ConfigMap, CSI OperatorConfig, tolerations).
 
 > **Note**: The `deploy/examples/` manifests are reference/starter files, not production-grade configs. They ship with generic defaults and bundle entire CRD sets, RBAC, and Deployments into single large files. This is fine for a homelab, but for production use consider migrating to the official [Rook Helm Charts](#future-upgrade-path-helm-charts) which provide templated configuration, cleaner upgrade diffs, and `values.yaml`-based customization.
 
 **Kustomize sources** (from GitHub):
-- `rook/rook/v1.19.1/deploy/examples/crds.yaml` — Custom Resource Definitions
-- `rook/rook/v1.19.1/deploy/examples/common.yaml` — RBAC, ServiceAccounts, namespaces
-- `rook/rook/v1.19.1/deploy/examples/csi-operator.yaml` — Ceph CSI Operator CRDs, RBAC, and Deployment (required since v1.16+; the Rook operator delegates CSI management to this component via `ROOK_USE_CSI_OPERATOR: "true"`)
-- `rook/rook/v1.19.1/deploy/examples/operator.yaml` — Rook Operator Deployment and default ConfigMap
+- `rook/rook/v1.21.4/deploy/examples/crds.yaml` — Custom Resource Definitions
+- `rook/rook/v1.21.4/deploy/examples/common.yaml` — RBAC, ServiceAccounts, namespaces
+- `rook/rook/v1.21.4/deploy/examples/csi-operator.yaml` — Ceph CSI Operator CRDs, RBAC, and Deployment (required since v1.16+; the Rook operator delegates CSI management to this component via `ROOK_USE_CSI_OPERATOR: "true"`)
+- `rook/rook/v1.21.4/deploy/examples/operator.yaml` — Rook Operator Deployment and default ConfigMap
 
 **Operator config overrides** (`operator-config-patch.yaml`):
 
 | Setting | Value | Reason |
 |---------|-------|--------|
-| `CSI_PROVISIONER_REPLICAS` | `1` | Single-node cluster, no need for HA provisioner |
-| `CSI_ENABLE_CEPHFS_SNAPSHOTTER` | `true` | Enable CephFS volume snapshots |
-| `CSI_ENABLE_RBD_SNAPSHOTTER` | `true` | Enable block volume snapshots |
 | `ROOK_ENABLE_DISCOVERY_DAEMON` | `false` | Disabled — OSDs come from the CephCluster `deviceFilter` (`^sd[b-z]`), and the `rook-discover` DaemonSet has no role-taint tolerations so it could not schedule on tainted workers |
-| `ROOK_CSI_ENABLE_HOST_NETWORK` | `false` | Pod network is sufficient for test clusters |
+
+**CSI settings** (`csi-operator-config-patch.yaml`): since Rook v1.20 the CSI drivers are configured on the ceph-csi-operator `OperatorConfig` (`ceph-csi-operator-config`), not in `rook-ceph-operator-config` — the old `CSI_*` / `ROOK_CSI_*` keys have no effect. Upstream `operator.yaml` now ships that `OperatorConfig` itself, so ours is a kustomize **patch** (listing it under `resources:` fails the build with a duplicate id). It sets `driverSpecDefaults.controllerPlugin.replicas: 1` (formerly `CSI_PROVISIONER_REPLICAS`) and the controller/node plugin tolerations; snapshotters and pod networking are the operator defaults.
+
+**Upgrading**: change the version in all four URLs, one Rook minor at a time (e.g. 1.19 → 1.20 → 1.21, latest patch of each), and wait until every Ceph daemon carries the new `rook-version` label with Ceph `HEALTH_OK` before the next step. Save the CSI CRs first (`kubectl -n rook-ceph get drivers.csi.ceph.io,operatorconfigs.csi.ceph.io -o yaml`).
 
 **ArgoCD sync policy**: `prune: false` (never auto-delete the operator), `selfHeal: true`.
 
@@ -74,7 +74,9 @@ kubectl get application rook-operator -n argocd
 
 **Operator pod CrashLoopBackOff**: Check logs for missing CRDs or RBAC issues. The operator needs cluster-admin level permissions.
 
-**CSI pods not starting**: Check `CSI_PROVISIONER_REPLICAS` in the operator ConfigMap. For single-node clusters, this should be `1`.
+**CSI pods not starting**: Check the ceph-csi-operator `OperatorConfig` (`kubectl -n rook-ceph get operatorconfigs.csi.ceph.io ceph-csi-operator-config -o yaml`) — `controllerPlugin.replicas` and the tolerations come from `csi-operator-config-patch.yaml`. The ctrlplugin Deployments use `Recreate`; if an old ctrlplugin pod hangs in `Terminating` (its sandbox already stopped), the new one is never created until the stale pod object is removed.
+
+**`rook-ceph-operator` OutOfSync after upgrading to v1.21**: v1.21 dropped the legacy `rook-csi-*` ServiceAccounts and their (Cluster)Roles/Bindings (CSI now runs under `ceph-csi-*` accounts). The app does not auto-prune, so they show as OutOfSync; delete them once no pod uses them (`kubectl get pods -n rook-ceph -o jsonpath='{..serviceAccountName}'`).
 
 **Discovery daemon not finding disks**: Disks must be raw (no LVM, partitions, or filesystem signatures). See [Storage — Troubleshooting > Rook-Ceph](../../infrastructure/storage.md#rook-ceph).
 
@@ -107,7 +109,7 @@ spec:
   source:
     chart: rook-ceph
     repoURL: https://charts.rook.io/release
-    targetRevision: v1.19.1  # or latest
+    targetRevision: v1.21.4  # or latest
     helm:
       valuesObject:
         csi:
@@ -128,12 +130,12 @@ spec:
   source:
     chart: rook-ceph-cluster
     repoURL: https://charts.rook.io/release
-    targetRevision: v1.19.1  # or latest
+    targetRevision: v1.21.4  # or latest
     helm:
       valuesObject:
         cephClusterSpec:
           cephVersion:
-            image: quay.io/ceph/ceph:v19.2.3
+            image: quay.io/ceph/ceph:v20.2.5-20261028
           mon:
             count: 1
             allowMultiplePerNode: false

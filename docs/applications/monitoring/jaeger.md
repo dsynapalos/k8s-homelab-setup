@@ -36,9 +36,11 @@ Badger embedded key-value store with PVC persistence:
 
 ### Image
 
-Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/jaegertracing/jaeger:2.16.0`
+Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/jaegertracing/jaeger:2.20.0`
 
 Version pinned in `argocd_applications/monitoring/jaeger/deployment.yaml` (not in `.env` — ArgoCD deploys straight from git).
+
+**Held at 2.20.0 on purpose**: Jaeger 2.21.0 removed the v1 HTTP endpoints (`/api/services`, `/api/operations`, `/api/traces` search — jaegertracing/jaeger#9260) that Grafana's Jaeger data source still uses for search, service lists and "Save & test"; trace lookup by ID and Jaeger's own UI would keep working, search from Grafana would not. Revisit once the Grafana plugin switches to `api/v3` (grafana-jaeger-datasource PR #123).
 
 ## Integration Points
 
@@ -83,7 +85,8 @@ kubectl -n monitoring exec -it $(kubectl -n monitoring get pod -l app=jaeger -o 
 ### Grafana cannot query Jaeger
 
 ```bash
-# Verify Jaeger query endpoint
+# Verify Jaeger query endpoint (a 404 here after a Jaeger upgrade means the
+# v1 HTTP API is gone — see "Held at 2.20.0 on purpose" above)
 kubectl -n monitoring exec -it $(kubectl -n monitoring get pod -l app=jaeger -o jsonpath='{.items[0].metadata.name}') -- wget -qO- http://localhost:16686/api/services
 
 # Verify service resolves

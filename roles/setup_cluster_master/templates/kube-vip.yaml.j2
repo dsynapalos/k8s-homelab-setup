@@ -17,10 +17,12 @@ spec:
     - name: port
       value: "6443"
     - name: vip_interface
-      value: "{{ ansible_facts.default_ipv4.interface }}"
+      value: "{{ kube_vip_interface | default(ansible_facts.default_ipv4.interface) }}"
     - name: vip_address
       value: "{{ k8s_vip }}"
-    - name: vip_cidr
+    # vip_cidr before kube-vip v0.9 (v1.x no longer reads it, and without a
+    # subnet it refuses to start)
+    - name: vip_subnet
       value: "32"
     # Control plane mode — only manage the API server VIP, not Services
     - name: cp_enable
@@ -43,15 +45,14 @@ spec:
     # Prometheus metrics on port 2112
     - name: prometheus_server
       value: ":2112"
-    # Explicit kubeconfig path — kube-vip defaults to in-cluster auth
-    # (service account token) which doesn't exist for static pods.
-    - name: vip_kubeconfig
-      value: "/etc/kubernetes/admin.conf"
     securityContext:
       capabilities:
         add:
         - NET_ADMIN
         - NET_RAW
+    # kube-vip reads /etc/kubernetes/admin.conf (its default kubeconfig); a
+    # static pod has no service account token. The host file behind it is
+    # super-admin.conf on control-1 during bootstrap, admin.conf otherwise.
     volumeMounts:
     - mountPath: /etc/kubernetes/admin.conf
       name: kubeconfig

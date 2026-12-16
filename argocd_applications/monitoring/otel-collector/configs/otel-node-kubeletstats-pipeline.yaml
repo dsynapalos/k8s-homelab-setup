@@ -9,7 +9,7 @@
 # (otel-collector-cluster) which writes them to Thanos.
 
 receivers:
-  kubeletstats:
+  kubelet_stats:
     auth_type: serviceAccount
     collection_interval: 10s
     endpoint: "https://${env:K8S_HOST_IP}:10250"
@@ -25,15 +25,8 @@ receivers:
     k8s_api_config:
       auth_type: serviceAccount
 
-processors:
-  batch/kubeletstats:
-    send_batch_size: 1024
-    send_batch_max_size: 2048
-    timeout: 5s
-
 service:
   pipelines:
     metrics/kubeletstats:
-      receivers: [kubeletstats]
-      processors: [batch/kubeletstats]
-      exporters: [otlp/gateway]
+      receivers: [kubelet_stats]
+      exporters: [otlp_grpc/gateway]

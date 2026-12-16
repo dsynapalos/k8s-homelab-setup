@@ -23,13 +23,17 @@ receivers:
       - pods
 
 processors:
-  batch/k8s-cluster:
-    send_batch_size: 2000
-    send_batch_max_size: 4000
-    timeout: 10s
+  # Replaces the deprecated batch processor: prometheus_remote_write has no
+  # sending_queue, so batching stays in a processor.
+  queue_batch/k8s-cluster:
+    batch:
+      sizer: items
+      min_size: 2000
+      max_size: 4000
+      flush_timeout: 10s
 
 exporters:
-  prometheusremotewrite/k8s-cluster:
+  prometheus_remote_write/k8s-cluster:
     endpoint: "http://thanos-receive.monitoring.svc.cluster.local:19291/api/v1/receive"
     tls:
       insecure: true
@@ -42,5 +46,5 @@ service:
   pipelines:
     metrics/k8s-cluster:
       receivers: [k8s_cluster]
-      processors: [batch/k8s-cluster]
-      exporters: [prometheusremotewrite/k8s-cluster]
+      processors: [queue_batch/k8s-cluster]
+      exporters: [prometheus_remote_write/k8s-cluster]

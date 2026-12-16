@@ -1,6 +1,16 @@
 # Install (and hold) kubectl on the control machine from the pkgs.k8s.io repo
 # matching K8S_VERSION. Only kubectl is needed here — kubelet/kubeadm belong
 # on the cluster nodes (setup_os role).
+
+# The repository URL carries the Kubernetes minor. When K8S_VERSION changes,
+# drop the old repository line instead of adding a second one.
+- name: remove Kubernetes repositories of other minor versions
+  ansible.builtin.lineinfile:
+    path: /etc/apt/sources.list.d/kubernetes.list
+    regexp: '/core:/stable:/v(?!{{ K8S_VERSION | regex_escape }}/)'
+    state: absent
+  become: true
+
 - include_role:
     name: install_repo
   vars:
@@ -9,3 +19,23 @@
     REPO_KEY_PATH: "/etc/apt/keyrings/kubernetes-apt-keyring.asc"
     REPO_STRING: "https://pkgs.k8s.io/core:/stable:/v{{K8S_VERSION}}/deb/ /"
     REPO_FILE_PATH: "/etc/apt/sources.list.d/kubernetes"
+
+# kubectl supports one minor version of skew with the API server: follow
+# K8S_VERSION when it changes (the package is held).
+- name: read installed kubectl version
+  ansible.builtin.command: dpkg-query -W -f=${Version} kubectl
+  register: kubectl_installed_version
+  changed_when: false
+
+- name: upgrade kubectl to {{ K8S_VERSION }}
+  ansible.builtin.apt:
+    name: kubectl
+    state: latest
+    update_cache: true
+    allow_change_held_packages: true
+  when: not kubectl_installed_version.stdout.startswith(K8S_VERSION ~ '.')
+  become: true
+  retries: 5
+  delay: 10
+  register: kubectl_upgrade
+  until: kubectl_upgrade is success

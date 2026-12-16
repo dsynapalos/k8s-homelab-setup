@@ -7,6 +7,10 @@ metadata:
     argocd.argoproj.io/sync-wave: "2"
 spec:
   replicas: 1
+  # Keycloak minor upgrades migrate the DB schema and must not run old and new
+  # versions side by side (only patch releases support rolling updates).
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: keycloak
@@ -23,7 +27,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: keycloak
-        image: harbor.k8s.local/quay-cache/keycloak/keycloak:26.5.3
+        image: harbor.k8s.local/quay-cache/keycloak/keycloak:26.8.3
         args: ["start", "--import-realm"]
         # *_OIDC_CLIENT_SECRET env vars fill the ${...} placeholders in
         # homelab-realm.json at --import-realm time. Both Secrets are generated
@@ -84,7 +88,7 @@ spec:
             path: /health/started
             port: 9000
           periodSeconds: 5
-          failureThreshold: 60
+          failureThreshold: 120  # 10 min: room for schema migrations on upgrade
         readinessProbe:
           httpGet:
             path: /health/ready

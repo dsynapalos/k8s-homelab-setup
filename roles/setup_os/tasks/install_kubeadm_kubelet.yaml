@@ -1,3 +1,15 @@
+# The repository URL carries the Kubernetes minor. When K8S_VERSION changes,
+# drop the old repository line instead of adding a second one.
+# The held packages
+# of a running cluster are upgraded by the upgrade_kubernetes role, in
+# kubeadm's order (control plane first), not here.
+- name: remove Kubernetes repositories of other minor versions
+  ansible.builtin.lineinfile:
+    path: /etc/apt/sources.list.d/kubernetes.list
+    regexp: '/core:/stable:/v(?!{{ K8S_VERSION | regex_escape }}/)'
+    state: absent
+  become: true
+
 - include_role:
     name: install_repo
   vars:

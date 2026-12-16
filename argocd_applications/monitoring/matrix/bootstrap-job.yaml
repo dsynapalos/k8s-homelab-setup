@@ -20,7 +20,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: bootstrap
-        image: harbor.k8s.local/dockerhub-cache/library/alpine:3.21
+        image: harbor.k8s.local/dockerhub-cache/library/alpine:3.24
         command:
         - /bin/sh
         - -c

@@ -37,6 +37,26 @@
       prefix = "docker.io/goharbor"
       location = "docker.io/goharbor"
 
+      # Same for the storage stack Harbor's volumes depend on (Rook operator,
+      # Ceph daemons, Ceph CSI + sidecars): if they must re-pull while Harbor
+      # is down (e.g. after a cluster restart), Harbor cannot start without
+      # its Ceph volumes and they could not be pulled through Harbor.
+      [[registry]]
+      prefix = "docker.io/rook"
+      location = "docker.io/rook"
+
+      [[registry]]
+      prefix = "quay.io/ceph"
+      location = "quay.io/ceph"
+
+      [[registry]]
+      prefix = "quay.io/cephcsi"
+      location = "quay.io/cephcsi"
+
+      [[registry]]
+      prefix = "registry.k8s.io/sig-storage"
+      location = "registry.k8s.io/sig-storage"
+
       [[registry]]
       prefix = "docker.io"
       location = "docker.io"

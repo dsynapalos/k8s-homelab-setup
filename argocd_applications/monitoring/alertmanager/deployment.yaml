@@ -24,7 +24,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: alertmanager
-        image: harbor.k8s.local/dockerhub-cache/prom/alertmanager:v0.31.1
+        image: harbor.k8s.local/dockerhub-cache/prom/alertmanager:v0.35.1
         args:
           - '--config.file=/etc/alertmanager/alertmanager.yml'
           - '--storage.path=/alertmanager'

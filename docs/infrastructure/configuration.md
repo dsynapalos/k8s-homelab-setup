@@ -18,6 +18,26 @@ Neither the inventory nor the roles provide fallback values: `lookup('env', X)` 
 
 ---
 
+## Kubernetes Version and Upgrades
+
+| Variable | Description | Example |
+|----------|-------------|---------|
+| `K8S_VERSION` | Kubernetes minor version: the pkgs.k8s.io repository for kubeadm, kubelet (nodes) and kubectl (control machine). New clusters get its latest patch | `1.37` |
+| `CRIO_VERSION` | CRI-O minor version; keep it equal to `K8S_VERSION` | `1.37` |
+| `ETCD_IMAGE_TAG` | *Optional.* `registry.k8s.io/etcd` tag to pin during the next upgrade (written to `etcd.local.imageTag` in the `kubeadm-config` ClusterConfiguration before `kubeadm upgrade apply`); empty removes the pin, so kubeadm deploys its default etcd for the target version. Only read during an upgrade | `3.6.17-0` |
+
+To upgrade a running cluster, raise `K8S_VERSION` and `CRIO_VERSION` together by **one** minor version and run `setup-clusters.py`; repeat for each minor (e.g. 1.35 → 1.36 → 1.37). kubeadm cannot skip minor versions or downgrade, so the run stops before changing anything when `K8S_VERSION` is not the next minor of a node's kubelet. Each run:
+
+1. Upgrades kubectl on the control machine (Play 1) and switches the kubeadm/kubelet and CRI-O repositories on every node (`setup_os`)
+2. On `k8s-control-1`: upgrades kubeadm to the latest patch of `K8S_VERSION` and runs `kubeadm upgrade apply` (API server, controller manager, scheduler, etcd, CoreDNS; kube-proxy stays off because the ClusterConfiguration records `proxy.disabled`)
+3. One node at a time, control planes first (Play 3), then workers (Play 4): cordon, `kubeadm upgrade node` (except on `k8s-control-1`), install the new kubelet and CRI-O with service restarts suppressed, on nodes running a Ceph mon or OSD move the pods with Ceph volumes to other nodes, **reboot**, wait for the node to be Ready on the new versions, uncordon, and wait up to 10 minutes for the node's pods before the next node
+
+**etcd between minor versions**: kubeadm deploys a fixed etcd per Kubernetes minor, and an etcd minor upgrade can require a newer patch than that default. etcd 3.7 (kubeadm 1.37) needs a cluster on etcd 3.6.11 or later, while kubeadm 1.36 deploys 3.6.8. So when upgrading from 1.35, set `ETCD_IMAGE_TAG=3.6.17-0` for the 1.36 run and empty it for the 1.37 run. The pin only takes effect during an upgrade run, so a cluster that already runs 1.36 on etcd 3.6.8 keeps `ETCD_IMAGE_TAG=3.6.17-0` for its 1.37 run (it stays on etcd 3.6, which Kubernetes 1.37 supports) and empties it at the next minor upgrade. kubeadm backs up the etcd data directory under `/etc/kubernetes/tmp/` before it upgrades etcd. With two control planes, etcd has two members, and each etcd restart briefly costs quorum (API writes pause for a few seconds).
+
+Why a reboot: on its first start, a new CRI-O minor removes every container of the node, one by one. On a node that runs Ceph daemons next to pods with RBD volumes, the daemons go first, the remaining containers hang in uninterruptible I/O and CRI-O never finishes starting (see [Troubleshooting](troubleshooting.md)). A `CRIO_VERSION` change alone goes through the same per-node reboot. Nodes are cordoned but not drained: single-replica workloads (CloudNativePG primaries, Ceph mons and OSDs) have disruption budgets that would block a drain. On a node that runs a Ceph mon or OSD, the pods with Ceph (RBD/CephFS) volumes are deleted before the reboot (grace period capped at 2 minutes), so they restart on other nodes while Ceph is up: otherwise the shutdown stops the node's Ceph daemons while it still unmounts their volumes, and on the node holding all mons that unmount never completes. On other nodes the pods stay and wait for the node, so a tier does not have to fit on its remaining nodes. Expect short outages: all Ceph mons run on one node, so its reboot pauses Ceph I/O, and with two control planes etcd loses quorum while either one reboots. Check the [compatibility of Cilium, Istio and the other platform components](../cicd/ansible-pipeline.md) with the new minor before upgrading. Patch releases inside the same minor are not applied to a running cluster.
+
+---
+
 ## VM Configuration
 
 ### VM CPU Type
@@ -35,7 +55,26 @@ Controls what CPU features are exposed to VMs. Set to `host` to expose the physi
 | `PROXMOX_LOCAL_STORAGE` | Proxmox storage holding ISO images — the autoinstall ISO is uploaded here and attached from here | `local` |
 | `PROXMOX_STORAGE` | Proxmox storage for VM OS disks (if it cannot hold disk images, `create_vm.py` falls back only to `local-lvm`, otherwise fails) | `local-lvm` |
 | `PROXMOX_CA_CERT` | *Optional.* PEM bundle used to verify the Proxmox API's TLS certificate. Build it from each host's CA: `scp root@<host>:/etc/pve/pve-root-ca.pem` (concatenate both files for two hosts). Unset means no verification (the previous behaviour). Preflight fails if the file is missing | `~/.config/cluster-setup/pve-root-ca.pem` |
-| `K8S_<HOST>_IP` / `_CPU` / `_MEM_MB` / `_DISK_GB` | One set per host in `inventory/k8s.yaml` (`CONTROL_1`, `CONTROL_2`, `NODE_1` … `NODE_4`) | `K8S_NODE_3_IP=192.168.1.191` |
+| `K8S_<HOST>_IP` / `_CPU` / `_MEM_MB` / `_DISK_GB` | One set per host in `inventory/k8s.yaml` (`CONTROL_1`, `NODE_1` … `NODE_3`) | `K8S_NODE_3_IP=192.168.1.191` |
+
+**Sizing**: every worker spends about 1.5 GB on the OS and the DaemonSets (Cilium, Envoy, ztunnel, the Ceph CSI plugins, node-exporter, the OTel agent). The platform node runs every platform app: about 5 GB of memory requests, with Thanos Receive alone allowed 4 GiB, so give it at least 9 GB. The infra nodes need 9–10 GB: the Ceph OSD requests 2 GiB and the node with the mons 1.5 GiB more.
+
+### Removing a Node
+
+`setup-clusters.py` does not remove nodes: a host taken out of `inventory/k8s.yaml` keeps running, unmanaged. Remove it from the cluster first. The remaining nodes of its role must have room for its pods, and an infra node running a Ceph OSD needs the OSD removed first (not covered here).
+
+Worker:
+1. `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`, then wait until `kubectl get volumeattachments | grep <node>` is empty.
+2. Shut down the VM (`qm shutdown <vmid>` on the Proxmox host), then `kubectl delete node <node>` and `kubectl delete ciliuml2announcementpolicy cilium-<node>-l2announcement-policy`.
+3. `qm destroy <vmid> --purge 1 --destroy-unreferenced-disks 1`.
+
+Control plane (another control plane must remain):
+1. If it holds the VIP (`kubectl -n kube-system get lease plndr-cp-lock`), move `/etc/kubernetes/manifests/kube-vip.yaml` out of the manifests folder on that node and wait until another control plane holds the lease.
+2. `kubectl drain <node> --ignore-daemonsets`, then move `kube-apiserver.yaml`, `kube-controller-manager.yaml` and `kube-scheduler.yaml` out of its manifests folder, so the API, scheduler and controller-manager leases move to the remaining control planes.
+3. Remove its etcd member from a remaining control plane. With two members both are needed for the removal, so do it while both run: `kubectl -n kube-system exec etcd-k8s-control-1 -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key member remove <id>` (IDs from `member list`).
+4. On the node: `sudo kubeadm reset -f --skip-phases=remove-etcd-member`. Then shut down, delete the node and destroy the VM as for a worker (control planes have no L2 announcement policy).
+
+Last, remove the host from `inventory/k8s.yaml` (under `proxmox` and its `k8s` group) and its `K8S_<HOST>_*` lines from `.env`.
 
 ---
 
@@ -49,7 +88,7 @@ ArgoCD watches your Git repository and automatically syncs Kubernetes manifests 
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `ARGOCD_VERSION` | ArgoCD version to install | `3.3.0` |
+| `ARGOCD_VERSION` | ArgoCD version to install | `3.6.7` |
 | `ARGOCD_TARGET_REVISION` | Git branch for all ArgoCD Application CRs (required; normally `main`) | `main` |
 | `REPOSITORY_SSH_URL` | Git repo SSH URL — must match the `repoURL` in the Application CRs | `git@gitlab.com:user/repo.git` |
 | `REPOSITORY_TOKEN` | Personal Access Token with `api` scope | `glpat-xxxxxxxxxxxx` |
@@ -83,7 +122,7 @@ python3 setup-applications.py
 - The `bootstrap_applications` role substitutes `targetRevision: main` → `targetRevision: <your-branch>` on the parent manifest, tier CRs, and all individual Application CRs before applying them (feature-flag excludes are kept, and excluded child CRs are not applied)
 - The `bootstrap_sveltos` role does the same substitution when creating ConfigMaps from Application CRs
 - The parent and tier Application CRs include `ignoreDifferences` with `RespectIgnoreDifferences` so ArgoCD won't revert the overridden `targetRevision` during auto-sync
-- Helm chart version references (e.g., `1.18.2`, `v0.20.3`) are unaffected — only `targetRevision: main` is replaced
+- Helm chart version references (e.g., `1.20.0`, `v0.26.0`) are unaffected — only `targetRevision: main` is replaced
 - Set back to `main` (or remove the variable) and re-run to restore normal operation
 
 ---
@@ -99,7 +138,7 @@ Connects the cluster to an existing external Ceph cluster via the CephFS CSI dri
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `ENABLE_CEPH` | Feature flag | `true` |
-| `CEPH_CSI_VERSION` | CSI driver version | `3.15.0` |
+| `CEPH_CSI_VERSION` | CSI driver version | `3.18.2` |
 | `CEPH_FSID` | Ceph cluster FSID (`ceph fsid`) | `a1b2c3d4-...` |
 | `CEPH_MONITOR` | Monitor address | `192.168.1.100:6789` |
 | `CEPH_FS_NAME` | CephFS filesystem name | `cephfs` |
@@ -177,7 +216,7 @@ Passes a physical GPU from the Proxmox host through to a worker VM, installs NVI
 |----------|-------------|---------|
 | `ENABLE_CUDA` | Feature flag — gates GPU passthrough, NVIDIA driver install, the device plugin and dcgm-exporter | `true` |
 | `GPU_PCI_ADDRESS` | PCI address of GPU on Proxmox host (required when `ENABLE_CUDA=true`) | `0000:01:00` |
-| `NVIDIA_DEVICE_PLUGIN_VERSION` | Device plugin version | `v0.18.2` |
+| `NVIDIA_DEVICE_PLUGIN_VERSION` | Device plugin version | `v0.20.2` |
 
 ### Setup
 
@@ -224,7 +263,7 @@ Adds transparent mTLS encryption between all pods in enrolled namespaces, withou
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `ENABLE_ISTIO` | Feature flag | `true` |
-| `ISTIO_VERSION` | Istio version | `1.28.3` |
+| `ISTIO_VERSION` | Istio version (upgrade one minor at a time) | `1.32.1` |
 | `ISTIO_MESH_ID` | Mesh ID (same across federated clusters) | `mesh1` |
 | `ISTIO_CLUSTER_NAME` | Unique cluster name within mesh | `cluster-1` |
 | `ISTIO_NETWORK` | Network identifier | `network-1` |
@@ -283,7 +322,7 @@ Deploys [Dragonfly](https://d7y.io/) as a peer-to-peer layer between CRI-O and H
 |----------|-------------|---------|
 | `ENABLE_DRAGONFLY` | Feature flag | `true` |
 
-No version variables — the Helm chart version (`1.6.14`) and all image tags are pinned in the ArgoCD Application CR (`argocd_applications/cluster-apps/infra/dragonfly.yaml`).
+No version variables — the Helm chart version (`1.11.3`) and all image tags are pinned in the ArgoCD Application CR (`argocd_applications/cluster-apps/infra/dragonfly.yaml`).
 
 ### What Changes
 
@@ -322,7 +361,7 @@ Replaces the ArgoCD app-of-apps pattern with [Project Sveltos](https://projectsv
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `ENABLE_SVELTOS` | Feature flag | `true` |
-| `SVELTOS_VERSION` | Sveltos Helm chart version | `1.5.4` |
+| `SVELTOS_VERSION` | Sveltos Helm chart version (not the app version: chart 1.18.3 ships Sveltos v1.18.0) | `1.18.3` |
 
 ### What Changes
 
@@ -388,7 +427,7 @@ Deploys a [kube-vip](https://kube-vip.io/) static pod on each control plane node
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `K8S_VIP` | Floating VIP address for the API server | `XXX.XXX.XXX.210` |
-| `KUBE_VIP_VERSION` | kube-vip container image version (required when `K8S_VIP` is set) | `0.8.7` |
+| `KUBE_VIP_VERSION` | kube-vip container image version (required when `K8S_VIP` is set) | `1.3.2` |
 
 ### Setup
 
@@ -412,7 +451,7 @@ Deploys a [kube-vip](https://kube-vip.io/) static pod on each control plane node
 
 ### Existing Cluster Guard
 
-kube-vip is only deployed when the primary control plane (`k8s-control-1`) does **not** yet have `/etc/kubernetes/admin.conf`. This prevents kube-vip from being retroactively added to an existing cluster that was initialized without a VIP — which would cause a mismatch between the `controlPlaneEndpoint` in the kubeadm config and the actual VIP.
+kube-vip is only deployed when the primary control plane (`k8s-control-1`) does **not** yet have `/etc/kubernetes/admin.conf`. This prevents kube-vip from being retroactively added to an existing cluster that was initialized without a VIP — which would cause a mismatch between the `controlPlaneEndpoint` in the kubeadm config and the actual VIP. On a cluster that already runs kube-vip, re-running `setup-clusters.py` updates it in place (new `KUBE_VIP_VERSION`, template changes), one control plane at a time. kube-vip v0.9 renamed `vip_cidr` to `vip_subnet`; the template uses the new name.
 
 If `K8S_VIP` is set but the cluster already exists, the VIP is ignored and Cilium continues using the primary control plane IP directly.
 
@@ -457,7 +496,6 @@ Each worker node in `inventory/k8s.yaml` has a `role` label and a matching taint
 | k8s-node-1 | Infra | `role: infra` | `role=infra:NoSchedule` |
 | k8s-node-2 | Platform | `role: platform` | `role=platform:NoSchedule` |
 | k8s-node-3 | Infra | `role: infra` | `role=infra:NoSchedule` |
-| k8s-node-4 | Platform | `role: platform` | `role=platform:NoSchedule` |
 
 Control-plane nodes are already tainted by kubeadm with `node-role.kubernetes.io/control-plane:NoSchedule`.
 
@@ -519,7 +557,7 @@ Secondary disks for Rook-Ceph OSDs are only attached to infra-role nodes during 
 | Sveltos | `ENABLE_SVELTOS` | `false` | None (replaces app-of-apps when enabled) |
 | Dragonfly | `ENABLE_DRAGONFLY` | `false` | `ENABLE_ROOK` (Rook-Ceph for PVCs), Harbor, cert-manager |
 | Gateway API | `ENABLE_GATEWAY_API` | `false` | `GATEWAY_API_VERSION`; adds Gateway API on top of the always-on Cilium Ingress controller |
-| API Server HA | `K8S_VIP` + `KUBE_VIP_VERSION` | unset / `0.8.7` | VIP must be outside DHCP range and LB pool |
+| API Server HA | `K8S_VIP` + `KUBE_VIP_VERSION` | unset / `1.3.2` | VIP must be outside DHCP range and LB pool |
 
 ---
 

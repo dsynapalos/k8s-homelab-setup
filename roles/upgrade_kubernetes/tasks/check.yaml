@@ -1,0 +1,64 @@
+---
+# Runs before setup_os: decide whether this joined node needs maintenance (a
+# new Kubernetes minor and/or a new CRI-O minor, see upgrade_node.yaml), and
+# stop before anything is changed when K8S_VERSION is not a valid step.
+# kubeadm upgrades one minor version at a time and cannot downgrade.
+
+- name: Check whether this node has joined the cluster
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: k8s_upgrade_kubelet_conf
+
+# The versions the node runs, not the installed packages: a node whose
+# packages were upgraded but that was not rebooted yet (a failed run) still
+# needs its maintenance.
+- name: Read the running kubelet and CRI-O versions
+  kubernetes.core.k8s_info:
+    kind: Node
+    name: "{{ inventory_hostname }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  delegate_to: localhost
+  become: false
+  register: k8s_upgrade_node_info
+  retries: 5
+  delay: 10
+  until: k8s_upgrade_node_info is success
+  when: k8s_upgrade_kubelet_conf.stat.exists
+
+- name: Decide whether this node needs a Kubernetes upgrade
+  ansible.builtin.set_fact:
+    k8s_installed_minor: >-
+      {{ (k8s_upgrade_node_info.resources | default([]) | map(attribute='status.nodeInfo.kubeletVersion') | first | default(''))
+         | regex_replace('^v', '') | regex_search('^[0-9]+[.][0-9]+') | default('', true) }}
+    k8s_crio_installed_minor: >-
+      {{ (k8s_upgrade_node_info.resources | default([]) | map(attribute='status.nodeInfo.containerRuntimeVersion') | first | default(''))
+         | regex_replace('^cri-o://', '') | regex_search('^[0-9]+[.][0-9]+') | default('', true) }}
+
+- name: Record the Kubernetes upgrade decision
+  ansible.builtin.set_fact:
+    k8s_node_upgrade: "{{ k8s_installed_minor | length > 0 and k8s_installed_minor != (K8S_VERSION | string) }}"
+    k8s_crio_upgrade: "{{ k8s_crio_installed_minor | length > 0 and k8s_crio_installed_minor != (CRIO_VERSION | string) }}"
+    k8s_next_minor: >-
+      {{ (k8s_installed_minor.split('.')[0] ~ '.' ~ (k8s_installed_minor.split('.')[1] | int + 1))
+         if k8s_installed_minor | length > 0 else '' }}
+
+- name: Check that K8S_VERSION is the next minor version
+  ansible.builtin.assert:
+    that:
+      - (K8S_VERSION | string) is version(k8s_installed_minor, '>')
+      - (K8S_VERSION | string) is version(k8s_next_minor, '<=')
+    fail_msg: >-
+      K8S_VERSION={{ K8S_VERSION }}, but {{ inventory_hostname }} runs Kubernetes
+      {{ k8s_installed_minor }}. kubeadm upgrades one minor version at a time and
+      cannot downgrade: set K8S_VERSION={{ k8s_next_minor }} (and CRIO_VERSION to
+      match), run setup-clusters.py, and repeat for each minor version.
+    quiet: true
+  when: k8s_node_upgrade | bool
+
+- name: Record whether this node needs maintenance
+  ansible.builtin.set_fact:
+    k8s_node_maintenance: "{{ k8s_node_upgrade | bool or k8s_crio_upgrade | bool }}"
+    # cordoned by a maintenance that did not finish (see upgrade_node.yaml)
+    k8s_upgrade_cordoned: >-
+      {{ (k8s_upgrade_node_info.resources | default([]) | map(attribute='metadata.annotations') | first | default({}, true))
+         .get('cluster-setup/upgrade-cordoned', '') == 'true' }}

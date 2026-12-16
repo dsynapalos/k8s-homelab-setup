@@ -1,4 +1,4 @@
-# Kubernetes Objects pipeline: k8sobjects receiver → Loki.
+# Kubernetes Objects pipeline: k8s_objects receiver → Loki.
 #
 # Watches Kubernetes resources and emits the full object as a structured log
 # record on every change. Useful for audit trails and change tracking of
@@ -6,7 +6,7 @@
 # election — only the elected pod actively watches.
 
 receivers:
-  k8sobjects:
+  k8s_objects:
     auth_type: serviceAccount
     k8s_leader_elector: k8s_leader_elector/k8s_objects
     objects:
@@ -19,21 +19,21 @@ receivers:
         mode: pull
         interval: 60s
 
-processors:
-  batch/k8s-objects:
-    send_batch_size: 500
-    send_batch_max_size: 1000
-    timeout: 5s
-
 exporters:
   otlp_http/loki-k8s-objects:
     endpoint: "http://loki.monitoring.svc.cluster.local:3100/otlp"
     tls:
       insecure: true
+    # Exporter-level batching (replaces the deprecated batch processor).
+    sending_queue:
+      batch:
+        sizer: items
+        min_size: 500
+        max_size: 1000
+        flush_timeout: 5s
 
 service:
   pipelines:
     logs/k8s-objects:
-      receivers: [k8sobjects]
-      processors: [batch/k8s-objects]
+      receivers: [k8s_objects]
       exporters: [otlp_http/loki-k8s-objects]

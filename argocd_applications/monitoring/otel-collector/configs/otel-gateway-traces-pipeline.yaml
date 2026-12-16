@@ -6,21 +6,21 @@
 #
 # The OTLP receiver is defined in otel-gateway-base-config.yaml.
 
-processors:
-  batch/forwarded-traces:
-    send_batch_size: 2000
-    send_batch_max_size: 4000
-    timeout: 10s
-
 exporters:
-  otlp/jaeger:
+  otlp_grpc/jaeger:
     endpoint: "jaeger.monitoring.svc.cluster.local:4317"
     tls:
       insecure: true
+    # Exporter-level batching (replaces the deprecated batch processor).
+    sending_queue:
+      batch:
+        sizer: items
+        min_size: 2000
+        max_size: 4000
+        flush_timeout: 10s
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch/forwarded-traces]
-      exporters: [otlp/jaeger]
+      exporters: [otlp_grpc/jaeger]

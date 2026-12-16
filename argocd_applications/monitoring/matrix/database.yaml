@@ -38,6 +38,10 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "1"
 spec:
+  # Pin the PostgreSQL image: CNPG only fills imageName in at creation, so an
+  # unpinned Cluster never gets minor/CVE updates and a rebuild would land on
+  # the operator's newest default major (PostgreSQL 19 with CNPG 1.31).
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
   instances: 1
 
   # Schedule on platform nodes (tolerate role=platform taint).

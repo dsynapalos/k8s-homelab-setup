@@ -318,11 +318,9 @@ kubectl get secret argocd-repo-ssh-key -n argocd
 ```
 
 **Repo-server CrashLoopBackOff (copyutil symlink)**:
-- Upstream bug [#26595](https://github.com/argoproj/argo-cd/issues/26595): the `copyutil` init container uses `ln -s` without `-f`, so any container restart within the same pod fails with `File exists`
-- Fixed in v3.4.0 ([PR #26613](https://github.com/argoproj/argo-cd/pull/26613)), not backported to 3.3.x
-- Workaround applied in `roles/bootstrap_argocd/tasks/main.yaml` — patches the init container args to use `ln -sf`
-- **TODO: Remove the workaround patch after upgrading to ArgoCD >= v3.4.0**
-- Immediate recovery: `kubectl delete pod -n argocd -l app.kubernetes.io/name=argocd-repo-server`
+- Upstream bug [#26595](https://github.com/argoproj/argo-cd/issues/26595) in ArgoCD < 3.4: the `copyutil` init container used `ln -s` without `-f`, so a container restart within the same pod failed with `File exists`
+- Fixed in v3.4.0 ([PR #26613](https://github.com/argoproj/argo-cd/pull/26613)); the role's workaround patch was removed with the move to 3.6
+- Immediate recovery on an older version: `kubectl delete pod -n argocd -l app.kubernetes.io/name=argocd-repo-server`
 
 **Feature-flagged app deployed (or missing) unexpectedly**:
 - Check the excludes the parent rendered: `kubectl get application cluster-infra -n argocd -o jsonpath='{.spec.source.directory}'` (same for `cluster-platform`)

@@ -1,0 +1,60 @@
+# Re-render the kube-vip static pod on one control plane of an existing cluster
+# (included once per control plane, in turn, from bootstrap_kubeadm.yaml).
+# Kubelet restarts the pod when the manifest changes; waiting for the new pod
+# and the VIP before the next node keeps one kube-vip holding the VIP.
+
+- name: Check for a kube-vip manifest on {{ kube_vip_host }}
+  ansible.builtin.stat:
+    path: /etc/kubernetes/manifests/kube-vip.yaml
+  delegate_to: "{{ kube_vip_host }}"
+  register: kube_vip_manifest_stat
+
+# The control-plane play does not gather facts, and provision_infra only does
+# on a VM's first configuration: get the default interface for the template.
+- name: Gather network facts from {{ kube_vip_host }}
+  ansible.builtin.setup:
+    gather_subset: [network]
+  delegate_to: "{{ kube_vip_host }}"
+  delegate_facts: true
+  when: kube_vip_manifest_stat.stat.exists
+
+- name: Render the kube-vip manifest on {{ kube_vip_host }}
+  ansible.builtin.template:
+    src: kube-vip.yaml.j2
+    dest: /etc/kubernetes/manifests/kube-vip.yaml
+    mode: '0644'
+  vars:
+    kube_vip_kubeconfig_path: /etc/kubernetes/admin.conf
+    kube_vip_interface: "{{ hostvars[kube_vip_host].ansible_facts.default_ipv4.interface }}"
+  delegate_to: "{{ kube_vip_host }}"
+  register: kube_vip_manifest_update
+  when: kube_vip_manifest_stat.stat.exists
+
+# kubectl with a request timeout, not k8s_info: the VIP moves while kube-vip
+# restarts, and the Python client would wait forever on a request it sent to
+# the node that lost the VIP.
+- name: Wait for kube-vip v{{ kube_vip_version }} to be ready on {{ kube_vip_host }}
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig, /etc/kubernetes/new_cluster_admin.conf, --request-timeout=10s,
+           get, pod, -n, kube-system, "kube-vip-{{ kube_vip_host }}", -o, json]
+  delegate_to: localhost
+  become: false
+  register: kube_vip_pod
+  changed_when: false
+  until: >-
+    kube_vip_pod is success
+    and (kube_vip_pod.stdout | from_json).spec.containers[0].image.endswith(':v' ~ kube_vip_version)
+    and ((kube_vip_pod.stdout | from_json).status.containerStatuses | default([])
+         | selectattr('ready') | list | length) > 0
+  retries: 36
+  delay: 5
+  when: kube_vip_manifest_update is changed
+
+- name: Wait for the API server VIP after updating {{ kube_vip_host }}
+  ansible.builtin.wait_for:
+    host: "{{ k8s_vip }}"
+    port: 6443
+    timeout: 120
+  delegate_to: localhost
+  become: false
+  when: kube_vip_manifest_update is changed

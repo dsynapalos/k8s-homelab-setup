@@ -20,7 +20,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: harbor-bootstrap
-        image: docker.io/library/alpine:3.21
+        image: docker.io/library/alpine:3.24
         command:
         - /bin/sh
         - -c
@@ -272,42 +272,128 @@ spec:
           configure_retention "nvcr-cache"
 
           # ── Dragonfly P2P preheat (only if Dragonfly is deployed) ──────
+          # Harbor's Dragonfly provider calls the manager's REST API (port
+          # 8080; 65003 is its gRPC port) with a personal access token of
+          # scope "job". Only a signed-in console user can mint one, so this
+          # signs in as root with the generated password from Secret
+          # dragonfly-admin (bootstrap_harbor_secret). On the first run the
+          # manager still has its public default password, which is replaced.
           DRAGONFLY_MANAGER="dragonfly-manager.dragonfly-system.svc.cluster.local"
-          DRAGONFLY_PORT=65003
-          if nslookup "$DRAGONFLY_MANAGER" > /dev/null 2>&1; then
+          DF_API="http://${DRAGONFLY_MANAGER}:8080"
+          DF_DEFAULT_PASSWORD="dragonfly"  # upstream default, replaced below
+
+          # The manager serves the user lookup behind sign-in from a 30 s query
+          # cache that drops the password hash (json:"-"), so any sign-in
+          # within 30 s of another one fails whatever the password. Retry once
+          # after the cache entry has expired.
+          df_signin() {
+            for DF_ATTEMPT in 1 2; do
+              DF_TOKEN=$(jq -n --arg p "$1" '{name: "root", password: $p}' | \
+                curl -s -X POST "$DF_API/api/v1/users/signin" \
+                  -H "Content-Type: application/json" --data-binary @- | \
+                jq -r '.token // empty' 2>/dev/null || true)
+              if [ -n "$DF_TOKEN" ]; then echo "$DF_TOKEN"; return 0; fi
+              if [ "$DF_ATTEMPT" = 1 ]; then sleep 31; fi
+            done
+          }
+
+          if [ -z "$DRAGONFLY_ADMIN_PASSWORD" ]; then
+            echo "Dragonfly not enabled (no dragonfly-admin Secret) — skipping preheat configuration."
+          elif ! nslookup "$DRAGONFLY_MANAGER" > /dev/null 2>&1; then
+            echo "Dragonfly manager not found — skipping preheat configuration."
+          else
             echo "Dragonfly detected — configuring preheat..."
+            for i in $(seq 1 30); do
+              curl -sf "$DF_API/healthy" > /dev/null && break
+              echo "  Dragonfly manager not ready, retrying in 10s..."
+              sleep 10
+            done
 
-            # Register preheat provider instance (idempotent)
-            EXISTING_INSTANCE=$(curl -s -u "$AUTH" \
-              "$HARBOR_API/p2p/preheat/instances" | \
-              jq -r '.[] | select(.name == "dragonfly") | .id')
-
-            if [ -n "$EXISTING_INSTANCE" ] && [ "$EXISTING_INSTANCE" != "null" ]; then
-              echo "  Preheat instance 'dragonfly' already exists (id=$EXISTING_INSTANCE)."
-            else
-              INSTANCE_PAYLOAD=$(jq -n \
-                --arg endpoint "http://${DRAGONFLY_MANAGER}:${DRAGONFLY_PORT}" \
-                '{
-                  name: "dragonfly",
-                  vendor: "dragonfly",
-                  description: "Dragonfly P2P preheat provider",
-                  endpoint: $endpoint,
-                  enabled: true,
-                  insecure: true,
-                  default: true
-                }')
-              INST_HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
-                -X POST "$HARBOR_API/p2p/preheat/instances" \
-                -H "Content-Type: application/json" \
-                -d "$INSTANCE_PAYLOAD")
-              if [ "$INST_HTTP" = "201" ]; then
-                echo "  Preheat instance 'dragonfly' registered."
-              elif [ "$INST_HTTP" = "409" ]; then
-                echo "  Preheat instance 'dragonfly' already exists."
-              else
-                echo "  WARNING: Preheat instance registration returned HTTP $INST_HTTP"
+            DF_JWT=$(df_signin "$DRAGONFLY_ADMIN_PASSWORD")
+            if [ -z "$DF_JWT" ]; then
+              DF_JWT=$(df_signin "$DF_DEFAULT_PASSWORD")
+              if [ -n "$DF_JWT" ]; then
+                DF_ROOT_ID=$(curl -s -H "Authorization: Bearer $DF_JWT" \
+                  "$DF_API/api/v1/users?name=root" | jq -r '.[0].id' 2>/dev/null || true)
+                # The reset's own user lookup would come from the same 30 s
+                # cache (without the hash) and fail with HTTP 500.
+                sleep 31
+                RESET_HTTP=$(jq -n --arg o "$DF_DEFAULT_PASSWORD" --arg n "$DRAGONFLY_ADMIN_PASSWORD" \
+                  '{old_password: $o, new_password: $n}' | \
+                  curl -s -o /dev/null -w "%{http_code}" -X POST \
+                    "$DF_API/api/v1/users/$DF_ROOT_ID/reset_password" \
+                    -H "Content-Type: application/json" --data-binary @-)
+                if [ "$RESET_HTTP" = "200" ]; then
+                  echo "  Dragonfly root password replaced with the generated one."
+                  DF_JWT=$(df_signin "$DRAGONFLY_ADMIN_PASSWORD")
+                else
+                  echo "  WARNING: Dragonfly root password reset returned HTTP $RESET_HTTP"
+                fi
               fi
             fi
+          fi
+
+          if [ -n "${DF_JWT:-}" ]; then
+            DF_AUTH="Authorization: Bearer $DF_JWT"
+            DF_ROOT_ID=$(curl -s -H "$DF_AUTH" "$DF_API/api/v1/users?name=root" | jq -r '.[0].id' 2>/dev/null || true)
+
+            # Keep the current instance and token when both are in place.
+            INSTANCE=$(curl -s -u "$AUTH" "$HARBOR_API/p2p/preheat/instances" | \
+              jq -c '[.[] | select(.name == "dragonfly")][0] // {}' 2>/dev/null || echo '{}')
+            DF_TOKENS=$(curl -s -H "$DF_AUTH" "$DF_API/api/v1/personal-access-tokens?per_page=1000" | \
+              jq -c '[.[] | select(.name | startswith("harbor-preheat"))]' 2>/dev/null || echo '[]')
+            if [ "$(echo "$INSTANCE" | jq -r '.endpoint // ""')" = "$DF_API" ] && \
+               [ "$(echo "$INSTANCE" | jq -r '.auth_mode // ""')" = "OAUTH" ] && \
+               [ "$(echo "$DF_TOKENS" | jq '[.[] | select(.state == "active")] | length')" -gt 0 ]; then
+              echo "  Preheat instance 'dragonfly' already configured."
+            else
+              # Retire earlier tokens. Names carry a timestamp: the token name
+              # index is unique and also covers soft-deleted rows.
+              for TOKEN_ID in $(echo "$DF_TOKENS" | jq -r '.[].id'); do
+                curl -s -o /dev/null -X DELETE -H "$DF_AUTH" \
+                  "$DF_API/api/v1/personal-access-tokens/$TOKEN_ID"
+              done
+              PAT=$(jq -n --arg name "harbor-preheat-$(date +%s)" --argjson uid "$DF_ROOT_ID" \
+                '{name: $name, bio: "Harbor P2P preheat (harbor-bootstrap Job)",
+                  scopes: ["job"], expired_at: ((now + 315360000) | todate), user_id: $uid}' | \
+                curl -s -X POST -H "$DF_AUTH" -H "Content-Type: application/json" \
+                  --data-binary @- "$DF_API/api/v1/personal-access-tokens" | \
+                jq -r '.token // empty' 2>/dev/null || true)
+              if [ -z "$PAT" ]; then
+                echo "  WARNING: could not create a Dragonfly personal access token."
+              else
+                INSTANCE_PAYLOAD=$(jq -n --arg endpoint "$DF_API" --arg token "$PAT" \
+                  '{
+                    name: "dragonfly",
+                    vendor: "dragonfly",
+                    description: "Dragonfly P2P preheat provider",
+                    endpoint: $endpoint,
+                    auth_mode: "OAUTH",
+                    auth_info: {token: $token},
+                    enabled: true,
+                    insecure: true,
+                    default: true
+                  }')
+                INSTANCE_ID=$(echo "$INSTANCE" | jq -r '.id // ""')
+                if [ -n "$INSTANCE_ID" ]; then
+                  # Harbor updates the row named by the body's id
+                  INST_HTTP=$(echo "$INSTANCE_PAYLOAD" | jq --argjson id "$INSTANCE_ID" '. + {id: $id}' | curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
+                    -X PUT "$HARBOR_API/p2p/preheat/instances/dragonfly" \
+                    -H "Content-Type: application/json" --data-binary @-)
+                else
+                  INST_HTTP=$(echo "$INSTANCE_PAYLOAD" | curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" \
+                    -X POST "$HARBOR_API/p2p/preheat/instances" \
+                    -H "Content-Type: application/json" --data-binary @-)
+                fi
+                case "$INST_HTTP" in
+                  200|201) echo "  Preheat instance 'dragonfly' registered (REST API, token auth)." ;;
+                  *) echo "  WARNING: Preheat instance registration returned HTTP $INST_HTTP" ;;
+                esac
+              fi
+            fi
+
+            PROVIDER_ID=$(curl -s -u "$AUTH" "$HARBOR_API/p2p/preheat/instances" | \
+              jq -r '[.[] | select(.name == "dragonfly")][0].id // empty' 2>/dev/null || true)
 
             # Create preheat policies on each proxy cache project
             create_preheat_policy() {
@@ -328,10 +414,11 @@ spec:
               local POLICY_PAYLOAD
               POLICY_PAYLOAD=$(jq -n \
                 --arg project "$PROJECT_NAME" \
+                --argjson provider "$PROVIDER_ID" \
                 '{
                   name: "dragonfly-preheat",
                   description: ("Preheat all images via Dragonfly for " + $project),
-                  provider_id: 1,
+                  provider_id: $provider,
                   enabled: true,
                   filters: "[]",
                   trigger: "{\"type\":\"event_based\",\"trigger_setting\":{\"cron\":\"\"}}"
@@ -352,12 +439,14 @@ spec:
               fi
             }
 
-            create_preheat_policy "dockerhub-cache"
-            create_preheat_policy "quay-cache"
-            create_preheat_policy "k8s-registry-cache"
-            create_preheat_policy "nvcr-cache"
-          else
-            echo "Dragonfly not detected — skipping preheat configuration."
+            if [ -n "$PROVIDER_ID" ]; then
+              create_preheat_policy "dockerhub-cache"
+              create_preheat_policy "quay-cache"
+              create_preheat_policy "k8s-registry-cache"
+              create_preheat_policy "nvcr-cache"
+            fi
+          elif [ -n "$DRAGONFLY_ADMIN_PASSWORD" ] && nslookup "$DRAGONFLY_MANAGER" > /dev/null 2>&1; then
+            echo "  WARNING: cannot sign in to the Dragonfly manager — preheat not configured."
           fi
 
           echo "Harbor bootstrap complete."
@@ -367,6 +456,13 @@ spec:
               secretKeyRef:
                 name: harbor-admin-password
                 key: HARBOR_ADMIN_PASSWORD
+          # Only exists with ENABLE_DRAGONFLY=true (bootstrap_harbor_secret)
+          - name: DRAGONFLY_ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: dragonfly-admin
+                key: password
+                optional: true
         resources:
           requests:
             memory: "64Mi"

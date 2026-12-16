@@ -9,6 +9,17 @@
   register: sveltos_repo_result
   until: sveltos_repo_result is success
 
+- name: Read the Sveltos release
+  kubernetes.core.helm_info:
+    name: projectsveltos
+    release_namespace: projectsveltos
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  delegate_to: localhost
+  register: sveltos_release_before
+  retries: 5
+  delay: 15
+  until: sveltos_release_before is success
+
 - name: Install Sveltos
   kubernetes.core.helm:
     name: projectsveltos
@@ -16,6 +27,10 @@
     release_namespace: projectsveltos
     create_namespace: true
     chart_version: "{{ lookup('env', 'SVELTOS_VERSION') }}"
+    # An upgrade that failed halfway (e.g. the API connection dropped during
+    # a hook) leaves the release "failed" with the new chart and values,
+    # which the module treats as up to date: force the upgrade then.
+    force: "{{ (sveltos_release_before.status.status | default('deployed')) != 'deployed' }}"
     wait: true
     wait_timeout: "5m0s"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
@@ -84,7 +99,11 @@
   retries: 5
   delay: 15
   register: sveltos_install_result
-  until: sveltos_install_result is success
+  # A retry after a failed attempt is not forced (the arguments are fixed per
+  # task): fail the run then, and the next run forces the upgrade.
+  until: >-
+    sveltos_install_result is success
+    and (sveltos_install_result.status.status | default('deployed')) == 'deployed'
 
 - name: Wait for Sveltos addon-controller to be ready
   kubernetes.core.k8s_info:
@@ -164,6 +183,24 @@
 # The Helm registerMgmtCluster job creates mgmt-sveltos-kubeconfig with a
 # short-lived bound token (~3 h default).  Replace it with a non-expiring
 # Secret-based SA token so the addon-controller stays authenticated.
+# The job also turns on Sveltos' own renewal (tokenRequestRenewalOption: a new
+# 5 h token every hour), which would overwrite the persistent token within the
+# hour, expire while the cluster is powered off, and make every later run
+# rewrite the kubeconfig and restart the controllers. Turn it off.
+- name: Turn off token renewal for the management cluster
+  kubernetes.core.k8s:
+    state: patched
+    api_version: lib.projectsveltos.io/v1beta1
+    kind: SveltosCluster
+    name: mgmt
+    namespace: mgmt
+    merge_type: merge
+    definition:
+      spec:
+        tokenRequestRenewalOption: null
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  delegate_to: localhost
+
 - name: Create persistent service account token for Sveltos
   kubernetes.core.k8s:
     state: present

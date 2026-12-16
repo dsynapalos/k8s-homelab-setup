@@ -1,21 +1,32 @@
 ---
 # Install Istio Ambient mode components via Helm
-# Installation order: base (CRDs) → CNI → istiod (control plane) → ztunnel (data plane)
+# Order: base (CRDs) → istiod (control plane) → CNI → ztunnel (data plane).
+# Istio documents this order for both install and upgrade: istio-cni and
+# ztunnel are only supported with an istiod of the same or a newer minor.
+# Upgrades go one minor version at a time.
 
-# Istio publishes its Helm charts as OCI artifacts. The legacy HTTP repo
-# (istio-release.storage.googleapis.com/charts) now answers 403 Forbidden,
-# so drop the repo entry earlier runs added and pull charts from OCI.
-- name: Remove legacy Istio Helm repository
+# Official Istio chart repository (istio.io install docs). The older
+# locations stopped serving anonymously: istio-release.storage.googleapis.com
+# answers 403, and oci://gcr.io/istio-release/charts started rejecting
+# unauthenticated token requests (403) in Dec 2026. force_update replaces an
+# existing "istio" repo entry that still points at an old URL.
+- name: Add Istio Helm repository
   kubernetes.core.helm_repository:
     name: istio
-    state: absent
+    repo_url: "https://blob.istio.io/istio-release/charts"
+    force_update: true
   delegate_to: localhost
   become: false
+  retries: 5
+  delay: 15
+  register: istio_repo_result
+  until: istio_repo_result is success
 
 - name: Install Istio base (CRDs)
   kubernetes.core.helm:
     name: istio-base
-    chart_ref: oci://gcr.io/istio-release/charts/base
+    chart_ref: istio/base
+    update_repo_cache: true
     release_namespace: istio-system
     create_namespace: true
     chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
@@ -32,35 +43,11 @@
     seconds: 10
   when: istio_base_installed.changed
 
-- name: Install Istio CNI node agent
-  kubernetes.core.helm:
-    name: istio-cni
-    chart_ref: oci://gcr.io/istio-release/charts/cni
-    release_namespace: istio-system
-    chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
-    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
-    values:
-      profile: ambient  # Use ambient profile (not sidecar mode)
-      # CNI is a DaemonSet that must run on ALL nodes (infra + platform + control-plane)
-      cni:
-        tolerations:
-          - key: role
-            operator: Exists
-            effect: NoSchedule
-          - key: node-role.kubernetes.io/control-plane
-            operator: Exists
-            effect: NoSchedule
-  register: istio_cni_installed
-  delegate_to: localhost
-  become: false
-  retries: 5
-  delay: 15
-  until: istio_cni_installed is success
-
 - name: Install Istio discovery (istiod control plane)
   kubernetes.core.helm:
     name: istiod
-    chart_ref: oci://gcr.io/istio-release/charts/istiod
+    chart_ref: istio/istiod
+    update_repo_cache: true
     release_namespace: istio-system
     chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
@@ -76,9 +63,10 @@
       
       # Ambient mode configuration
       pilot:
-        env:
-          PILOT_ENABLE_AMBIENT_CONTROLLERS: "true"  # Required for ambient mode
-        replicas: 1  # Single control plane sufficient for small cluster
+        # Single control plane is enough for a small cluster (the chart's
+        # autoscaler would otherwise run 1-5 replicas)
+        autoscaleEnabled: false
+        replicaCount: 1
         resources:
           requests:
             cpu: 10m
@@ -115,10 +103,37 @@
   delegate_to: localhost
   become: false
 
+- name: Install Istio CNI node agent
+  kubernetes.core.helm:
+    name: istio-cni
+    chart_ref: istio/cni
+    update_repo_cache: true
+    release_namespace: istio-system
+    chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+    values:
+      profile: ambient  # Use ambient profile (not sidecar mode)
+      # CNI is a DaemonSet that must run on ALL nodes (infra + platform + control-plane)
+      cni:
+        tolerations:
+          - key: role
+            operator: Exists
+            effect: NoSchedule
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+            effect: NoSchedule
+  register: istio_cni_installed
+  delegate_to: localhost
+  become: false
+  retries: 5
+  delay: 15
+  until: istio_cni_installed is success
+
 - name: Install ztunnel (Ambient data plane)
   kubernetes.core.helm:
     name: ztunnel
-    chart_ref: oci://gcr.io/istio-release/charts/ztunnel
+    chart_ref: istio/ztunnel
+    update_repo_cache: true
     release_namespace: istio-system
     chart_version: "{{ lookup('env', 'ISTIO_VERSION') }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf

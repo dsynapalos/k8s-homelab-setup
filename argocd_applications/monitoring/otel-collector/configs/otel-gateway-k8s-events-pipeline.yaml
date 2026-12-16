@@ -10,21 +10,21 @@ receivers:
     auth_type: serviceAccount
     k8s_leader_elector: k8s_leader_elector/k8s_events
 
-processors:
-  batch/k8s-events:
-    send_batch_size: 500
-    send_batch_max_size: 1000
-    timeout: 5s
-
 exporters:
   otlp_http/loki-k8s-events:
     endpoint: "http://loki.monitoring.svc.cluster.local:3100/otlp"
     tls:
       insecure: true
+    # Exporter-level batching (replaces the deprecated batch processor).
+    sending_queue:
+      batch:
+        sizer: items
+        min_size: 500
+        max_size: 1000
+        flush_timeout: 5s
 
 service:
   pipelines:
     logs/k8s-events:
       receivers: [k8s_events]
-      processors: [batch/k8s-events]
       exporters: [otlp_http/loki-k8s-events]

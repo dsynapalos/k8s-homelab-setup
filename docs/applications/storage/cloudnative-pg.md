@@ -45,8 +45,12 @@ The CloudNativePG version is pinned in the Kustomize resource URL (`kustomizatio
 
 ```yaml
 resources:
-  - https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.28.1/cnpg-1.28.1.yaml
+  - https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml
 ```
+
+Upgrade one minor version at a time, taking the latest patch of each (e.g. 1.28 → 1.29.3 → 1.30.3 → 1.31.0), and wait for both database Clusters to report healthy between steps. Some operator releases (1.31 among them) restart every single-instance Cluster once — a brief Keycloak/Synapse database outage.
+
+**PostgreSQL image pin**: both Clusters set `imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie`. CloudNativePG only fills `imageName` in when a Cluster is created, so an unpinned Cluster never receives PostgreSQL minor/CVE updates, and a rebuild would land on the operator's newest default major (PostgreSQL 19 with CNPG 1.31). Bump the pin to roll a minor update (single-instance restart).
 
 ### Operator Metrics
 

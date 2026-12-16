@@ -50,9 +50,9 @@ K8S_SSH_KEY=~/.ssh/id_rsa
 K8S_SSH_PUB_KEY=~/.ssh/id_rsa.pub
 
 # Kubernetes and runtime versions
-K8S_VERSION=1.35
-CRIO_VERSION=1.34
-CILIUM_VERSION=1.18.7
+K8S_VERSION=1.37
+CRIO_VERSION=1.37
+CILIUM_VERSION=1.20.5
 CILIUM_LOADBALANCER_IPPOOL=192.168.1.224/27   # .224-.255; must not overlap node IPs, K8S_VIP or DHCP
 
 # Proxmox connection (one entry per host, shared credentials)
@@ -67,7 +67,7 @@ PROXMOX_NODE_2=pve2                  # Secondary Proxmox node name (optional)
 
 # API Server HA (kube-vip)
 K8S_VIP=192.168.1.210               # Floating VIP for API server HA, must be outside DHCP range and LB pool
-KUBE_VIP_VERSION=0.8.7
+KUBE_VIP_VERSION=1.3.2
 
 # VM networking
 VM_GATEWAY=192.168.1.1
@@ -75,31 +75,23 @@ VM_NAMESERVER=192.168.1.1
 VM_NET_BRIDGE=vmbr0
 VM_NET_MODEL=virtio
 
-# VM resources — primary nodes (on PROXMOX_NODE_1)
+# VM resources — nodes on PROXMOX_NODE_1
 K8S_CONTROL_1_MEM_MB=4096
 K8S_CONTROL_1_DISK_GB=32
 K8S_CONTROL_1_CPU=2
-K8S_NODE_1_MEM_MB=8192
+K8S_NODE_1_MEM_MB=8192              # Infra worker (Rook OSD host)
 K8S_NODE_1_DISK_GB=64
 K8S_NODE_1_CPU=4
-
-# VM resources — secondary nodes (on PROXMOX_NODE_2, optional)
-K8S_CONTROL_2_IP=192.168.1.12
-K8S_CONTROL_2_MEM_MB=8192
-K8S_CONTROL_2_DISK_GB=25
-K8S_CONTROL_2_CPU=1
-K8S_NODE_2_IP=192.168.1.13
+K8S_NODE_2_IP=192.168.1.13          # Platform worker (all platform apps)
 K8S_NODE_2_MEM_MB=16384
 K8S_NODE_2_DISK_GB=125
 K8S_NODE_2_CPU=4
-K8S_NODE_3_IP=192.168.1.14
+
+# VM resources — node on PROXMOX_NODE_2 (on PROXMOX_NODE_1 when PROXMOX_API_HOST_2 is empty)
+K8S_NODE_3_IP=192.168.1.14          # Second infra worker (Rook OSD host)
 K8S_NODE_3_MEM_MB=16384
 K8S_NODE_3_DISK_GB=250
 K8S_NODE_3_CPU=3
-K8S_NODE_4_IP=192.168.1.15
-K8S_NODE_4_MEM_MB=16384
-K8S_NODE_4_DISK_GB=125
-K8S_NODE_4_CPU=4
 
 # VM CPU emulation
 VM_CPU_TYPE=host              # 'host' exposes full CPU features (required for Istio); 'kvm64' for baseline x86-64
@@ -115,7 +107,7 @@ UBUNTU_RELEASE_VERSION=24.04.3
 ENABLE_ROOK=true
 
 # GitOps
-ARGOCD_VERSION=3.3.0
+ARGOCD_VERSION=3.6.7
 ARGOCD_TARGET_REVISION=main
 REPOSITORY_SSH_URL=git@gitlab.com:you/cluster-setup.git   # must match repoURL in the Application CRs
 REPOSITORY_TOKEN=glpat-...

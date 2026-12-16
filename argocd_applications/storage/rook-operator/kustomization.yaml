@@ -4,13 +4,15 @@ kind: Kustomization
 namespace: rook-ceph
 
 resources:
-  - https://raw.githubusercontent.com/rook/rook/v1.19.1/deploy/examples/crds.yaml
-  - https://raw.githubusercontent.com/rook/rook/v1.19.1/deploy/examples/common.yaml
-  - https://raw.githubusercontent.com/rook/rook/v1.19.1/deploy/examples/csi-operator.yaml
-  - https://raw.githubusercontent.com/rook/rook/v1.19.1/deploy/examples/operator.yaml
-  - csi-operator-config-patch.yaml
+  - https://raw.githubusercontent.com/rook/rook/v1.21.4/deploy/examples/crds.yaml
+  - https://raw.githubusercontent.com/rook/rook/v1.21.4/deploy/examples/common.yaml
+  - https://raw.githubusercontent.com/rook/rook/v1.21.4/deploy/examples/csi-operator.yaml
+  - https://raw.githubusercontent.com/rook/rook/v1.21.4/deploy/examples/operator.yaml
 
 patches:
+  # Since v1.20 operator.yaml ships the ceph-csi-operator OperatorConfig itself,
+  # so ours must be a patch (as a resource the build fails with a duplicate id)
+  - path: csi-operator-config-patch.yaml
   - path: operator-config-patch.yaml
   - path: operator-tolerations-patch.yaml
   - path: csi-controller-tolerations-patch.yaml

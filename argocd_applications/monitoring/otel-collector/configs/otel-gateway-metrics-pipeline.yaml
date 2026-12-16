@@ -40,13 +40,17 @@ processors:
           - delete_key(attributes, "container.id") where attributes["container.id"] == ""
           - delete_key(attributes, "k8s.volume.type") where attributes["k8s.volume.type"] == ""
 
-  batch/forwarded-metrics:
-    send_batch_size: 4096
-    send_batch_max_size: 8192
-    timeout: 10s
+  # Replaces the deprecated batch processor: prometheus_remote_write has no
+  # sending_queue, so batching stays in a processor.
+  queue_batch/forwarded-metrics:
+    batch:
+      sizer: items
+      min_size: 4096
+      max_size: 8192
+      flush_timeout: 10s
 
 exporters:
-  prometheusremotewrite/thanos:
+  prometheus_remote_write/thanos:
     endpoint: "http://thanos-receive.monitoring.svc.cluster.local:19291/api/v1/receive"
     tls:
       insecure: true
@@ -63,5 +67,5 @@ service:
   pipelines:
     metrics/forwarded:
       receivers: [otlp]
-      processors: [transform/drop-empty-labels, batch/forwarded-metrics]
-      exporters: [prometheusremotewrite/thanos]
+      processors: [transform/drop-empty-labels, queue_batch/forwarded-metrics]
+      exporters: [prometheus_remote_write/thanos]

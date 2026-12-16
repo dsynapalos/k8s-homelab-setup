@@ -24,25 +24,30 @@ Once any node has downloaded an image layer, other nodes can pull it directly fr
 ### Deployment
 
 - **Delivery**: ArgoCD Application (infra tier, sync-wave 1) via Helm chart `dragonfly` from `dragonflyoss.github.io/helm-charts/`
-- **Chart version**: 1.6.14
+- **Chart version**: 1.11.3
 - **Namespace**: `dragonfly-system`
 - **Feature flag**: `ENABLE_DRAGONFLY=true` in `.env`. With any other value, `bootstrap_applications` excludes `dragonfly.yaml` from the `cluster-infra` tier (kustomize patch setting `spec.source.directory.exclude`), the Sveltos profile is not applied, and the CRI-O mirror file is removed
 - **Sveltos dependencies**: `cert-manager`, `trust-manager`, `rook-ceph-cluster` (Dragonfly deploys only after all three are healthy)
 
-> **Known limitation — hardcoded backend passwords**: The MySQL (`rootPassword`, `password`) and Redis (`auth.password`) credentials are still literal values in the Helm values of `argocd_applications/cluster-apps/infra/dragonfly.yaml`. The Dragonfly chart renders them into the manager/scheduler configuration and does not offer an existing-Secret option for that path, so they could not be moved to an Ansible-generated Secret like the other app credentials. Both services are ClusterIP-only (no Ingress), so exposure is limited to workloads and users inside the cluster.
+> **Known limitation — hardcoded backend passwords**: The MySQL (`rootPassword`, `password`) and Redis/Valkey (`auth.aclUsers.default.password`) credentials are still literal values in the Helm values of `argocd_applications/cluster-apps/infra/dragonfly.yaml`. The Dragonfly chart renders them into the manager/scheduler configuration and does not offer an existing-Secret option for that path, so they could not be moved to an Ansible-generated Secret like the other app credentials. Both services are ClusterIP-only (no Ingress), so exposure is limited to workloads and users inside the cluster.
 
 ### Architecture
 
 | Component | Type | Replicas | Image | Node Placement | Purpose |
 |-----------|------|----------|-------|---------------|---------|
-| Manager | Deployment | 1 | `dragonflyoss/manager:v2.4.2` | `role: infra` | REST/gRPC API, manages scheduler/client registration, preheat jobs |
-| Scheduler | Deployment | 1 | `dragonflyoss/scheduler:v2.4.2` | `role: infra` | Coordinates P2P piece distribution, assigns peers to downloads |
-| Seed Client | StatefulSet | 1 | `dragonflyoss/client:v1.2.11` | `role: infra` | Super-seed peer — pulls from Harbor and distributes to all clients |
-| Client | DaemonSet | All nodes | `dragonflyoss/client:v1.2.11` | All nodes | Local proxy (port 4001), intercepts CRI-O pulls, participates in P2P |
-| MySQL | StatefulSet | 1 | `bitnamilegacy/mysql` | `role: infra` | Persistent backend storage for the manager |
-| Redis | StatefulSet | 1 | `bitnamilegacy/redis` | `role: infra` | Caching and scheduling state for the scheduler |
+| Manager | Deployment | 1 | `dragonflyoss/manager:v2.5.5` | `role: infra` | REST/gRPC API, manages scheduler/client registration, preheat jobs |
+| Scheduler | Deployment | 1 | `dragonflyoss/scheduler:v2.5.5` | `role: infra` | Coordinates P2P piece distribution, assigns peers to downloads |
+| Seed Client | StatefulSet | 1 | `dragonflyoss/client:v1.5.16` | `role: infra` | Super-seed peer — pulls from Harbor and distributes to all clients |
+| Client | DaemonSet | All nodes | `dragonflyoss/client:v1.5.16` | All nodes | Local proxy (port 4001), intercepts CRI-O pulls, participates in P2P |
+| MySQL | StatefulSet | 1 | `bitnamilegacy/mysql` (8.4) | `role: infra` | Persistent backend storage for the manager |
+| Redis (Valkey) | Deployment | 1 | `valkey/valkey` | `role: infra` | Caching and scheduling state for the scheduler (Service `dragonfly-redis`) |
 
-The client (`dfdaemon`) is written in Rust (v1.2.11+), while the manager and scheduler are Go services (v2.4.2). The client DaemonSet uses `hostNetwork: true` to bind directly on port 4001 on every node.
+The client (`dfdaemon`) is written in Rust (v1.5.16), while the manager and scheduler are Go services (v2.5.5). The client DaemonSet uses `hostNetwork: true` to bind directly on port 4001 on every node. Move all four image tags together with the chart (the chart's image annotations pair manager/scheduler and client versions).
+
+**Upgrade notes (from chart 1.6.14 to 1.11.x)**:
+- `redis` is now an alias for the official **Valkey** chart: the Bitnami keys (`image`, `auth.password`, `master.*`) are ignored, so the block uses `auth.aclUsers.default`, top-level `persistence`/`tolerations`/`nodeSelector`, and the Service is `dragonfly-redis` (was `dragonfly-redis-master`; the manager/scheduler are rewired by the chart). The old `redis-data-dragonfly-redis-master-0` PVC is left behind — delete it after the upgrade (it only held cache/job-queue state).
+- The MySQL subchart moved to **MySQL 8.4**, which disables `mysql_native_password` by default; `primary.extraFlags: "--mysql-native-password=ON"` keeps the users created by 8.0 working. Take a `mysqldump` before upgrading.
+- **Global probes**: the chart applies one `livenessProbe` to all components. Its default (10s period, 3s timeout, 2 failures) — like the old per-client probe — killed `dfdaemon` mid-pull on a loaded node, breaking image pulls with `EOF`; the values set 30s period, 10s timeout, 6 failures.
 
 ### Persistent Storage
 
@@ -100,8 +105,8 @@ The DaemonSet client includes additional performance and lifecycle settings:
 | `upload.server.port` | `4000` | Port for serving pieces to peers |
 | `gc.interval` | `900s` (15 min) | Garbage collection frequency |
 | `gc.policy.taskTTL` | `720h` (30 days) | How long cached tasks persist |
-| `gc.policy.distHighThresholdPercent` | `90` | Start GC when cache is 90% full |
-| `gc.policy.distLowThresholdPercent` | `70` | GC until cache drops to 70% |
+| `gc.policy.diskHighThresholdPercent` | `90` | Start GC when cache is 90% full (renamed from `dist…`; the old spelling is only an alias and, with the chart's own `disk…` defaults, would be a duplicate field) |
+| `gc.policy.diskLowThresholdPercent` | `70` | GC until cache drops to 70% |
 | `scheduler.scheduleTimeout` | `3h` | Max scheduling wait time |
 
 ### TLS Trust
@@ -132,7 +137,7 @@ The preheat configuration is conditional — the bootstrap Job DNS-checks for `d
 
 ### Important: Rust Client (v1.2.11+)
 
-The Dragonfly client image `v1.2.11` uses the Rust-based `dfdaemon`, which has different CLI flags than the older Go-based client. Specifically:
+Dragonfly client images since `v1.2.11` use the Rust-based `dfdaemon`, which has different CLI flags than the older Go-based client. Specifically:
 - `verbose: false` must be set — the Rust client does not support the `--verbose` flag (use `log.level: info` instead)
 - The registry mirror field is `manager.addr` (singular), not `manager.addrs` (plural) — chart version 1.6.14+ handles this correctly
 
@@ -193,7 +198,10 @@ kubectl logs -n dragonfly-system -l app=dragonfly,component=client --previous
 # - "unexpected argument '--verbose'" → Set verbose: false in Helm values
 # - "relative URL without a base" → Upgrade chart to 1.6.14+ (addr vs addrs fix)
 # - Port 4001 already in use → Check for conflicting hostNetwork services
+# - "duplicate field" in config → gc.policy has both dist* and disk* keys; keep disk* only
 ```
+
+**Client restarts with exit code 137 / image pulls fail with `EOF` from `127.0.0.1:4001`**: the kubelet killed `dfdaemon` after its gRPC liveness probe timed out under load (`kubectl get events -n dragonfly-system | grep Liveness`). Check the global `livenessProbe` values (30s/10s/6). CRI-O does not fall back to upstream once the mirror has served a manifest, so the affected pod stays in `ImagePullBackOff` until a retry succeeds — delete it to retry immediately.
 
 ### Seed client not caching
 

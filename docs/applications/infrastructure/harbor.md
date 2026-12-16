@@ -22,6 +22,7 @@ Harbor is a CNCF-graduated container registry that acts as a **pull-through prox
 - **TLS**: Ingress with `cert-manager.io/cluster-issuer: homelab-ca-issuer` annotation
 - **FQDN**: `harbor.k8s.local`
 - **Internal TLS**: Disabled (single-replica homelab, ingress handles TLS termination)
+- **Version**: chart 1.20.0 (Harbor v2.16.0). Upgrades run a one-way schema migration, and charts ≥ 1.19.2 (Harbor ≥ 2.15.2) also run an in-place `pg_upgrade` of the internal database from PostgreSQL 15 to 18 on start (copy mode, old data directory deleted on success — no rollback). Back up first (`kubectl exec -n harbor harbor-database-0 -c database -- pg_dumpall -U postgres`) and keep free space on the database PVC at least the size of the database. Skip charts 1.18.5, 1.19.0 and 1.19.3 (regressions, broken Docker Hub proxy cache, webhooks to private addresses blocked by default). Internal Redis is now Valkey (`valkey-photon` image, drop-in replacement).
 
 ### Internal Secrets and Updates
 
@@ -48,17 +49,17 @@ Most image references in `argocd_applications/` are rewritten to pull through Ha
 
 ```
 # Docker Hub (library/ namespace for official images)
-harbor.k8s.local/dockerhub-cache/library/alpine:3.21
-harbor.k8s.local/dockerhub-cache/prom/alertmanager:v0.31.1
+harbor.k8s.local/dockerhub-cache/library/alpine:3.24
+harbor.k8s.local/dockerhub-cache/prom/alertmanager:v0.35.1
 
 # Quay.io
-harbor.k8s.local/quay-cache/thanos/thanos:v0.41.0
+harbor.k8s.local/quay-cache/thanos/thanos:v0.42.5
 
 # Kubernetes registry
-harbor.k8s.local/k8s-registry-cache/metrics-server/metrics-server:v0.8.1
+harbor.k8s.local/k8s-registry-cache/metrics-server/metrics-server:v0.9.1
 
 # NVIDIA registry
-harbor.k8s.local/nvcr-cache/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-ubuntu22.04
+harbor.k8s.local/nvcr-cache/nvidia/k8s/dcgm-exporter:4.10.0
 ```
 
 ### Artifact Indexing (Harbor Bug #21454 Workaround)
@@ -127,7 +128,7 @@ When `ENABLE_DRAGONFLY=true`, the `distribute_pki` Ansible role configures CRI-O
 
 When Harbor is unavailable (e.g., during initial bootstrap before Harbor deploys), CRI-O falls back to pulling directly from the upstream registry.
 
-**Harbor's own images bypass the mirrors**: `docker.io/goharbor/*` has its own registries.conf entry without mirrors, so it is pulled straight from Docker Hub. Vulnerability scanning is unaffected: like every image not referenced as `harbor.k8s.local/...`, the Harbor images are imported into `cluster-images` by the artifact indexer and scanned there. Otherwise a Harbor restart deadlocks: Dragonfly still answers, its back-to-source fetch from the stopped Harbor returns 502, and CRI-O does not fall back to upstream once a mirror has served the manifest.
+**Harbor's own images and the storage stack bypass the mirrors**: `docker.io/goharbor/*` — and, because Harbor's volumes live on Ceph, `docker.io/rook/*`, `quay.io/ceph/*`, `quay.io/cephcsi/*` and `registry.k8s.io/sig-storage/*` — have their own registries.conf entries without mirrors, so they are pulled straight from upstream. A re-pull of the storage stack while Harbor is down (e.g. after a cluster restart) could otherwise never complete; during the Rook upgrade the Ceph CSI pulls through Dragonfly kept failing and left an infra node without its RBD node plugin. Vulnerability scanning is unaffected: like every image not referenced as `harbor.k8s.local/...`, the Harbor images are imported into `cluster-images` by the artifact indexer and scanned there. Otherwise a Harbor restart deadlocks: Dragonfly still answers, its back-to-source fetch from the stopped Harbor returns 502, and CRI-O does not fall back to upstream once a mirror has served the manifest.
 
 ### Authentication
 
@@ -151,6 +152,8 @@ When Dragonfly is deployed (`ENABLE_DRAGONFLY=true`), the bootstrap Job automati
 2. **Preheat policies**: Creates an event-based `dragonfly-preheat` policy on each proxy cache project (`dockerhub-cache`, `quay-cache`, `k8s-registry-cache`, `nvcr-cache`) — triggers preheat on every image push/pull event
 
 Both the instance registration and policy creation are idempotent (check-before-create).
+
+> **Known issue — preheat instance unreachable**: the Job registers the instance on port `65003`, which is the manager's **gRPC** port; Harbor's preheat provider talks REST (manager port `8080`), so the instance stays `Unknown` and `POST /api/v2.0/p2p/preheat/instances/ping` returns 500. Fixing it needs the REST port **and** a Dragonfly personal access token (the manager's `/oapi` job API requires one) configured as the instance's auth — not done yet. Image pulls are unaffected; only preheating is.
 
 **Dragonfly manager TLS trust**: The Dragonfly manager is configured (in its Helm values) with the homelab root CA certificate so it can pull from Harbor over HTTPS. See [Dragonfly — TLS Trust](dragonfly.md#tls-trust) for the full trust chain.
 
@@ -278,7 +281,7 @@ curl -sk -u "admin:$HARBOR_PW" \
 
 # Manually verify an upstream image
 cosign verify --certificate-identity-regexp='.*' \
-  --certificate-oidc-issuer-regexp='.*' docker.io/otel/opentelemetry-collector-contrib:0.145.0
+  --certificate-oidc-issuer-regexp='.*' docker.io/otel/opentelemetry-collector-contrib:0.167.0
 
 # Re-run verification (remove labels first to force re-check)
 # Labels are idempotent — existing labels cause the CronJob to skip verification.

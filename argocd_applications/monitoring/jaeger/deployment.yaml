@@ -26,7 +26,7 @@ spec:
         fsGroup: 10001
       containers:
       - name: jaeger
-        image: harbor.k8s.local/dockerhub-cache/jaegertracing/jaeger:2.16.0
+        image: harbor.k8s.local/dockerhub-cache/jaegertracing/jaeger:2.20.0
         args:
           - '--config=/etc/jaeger/jaeger-config.yaml'
         ports:

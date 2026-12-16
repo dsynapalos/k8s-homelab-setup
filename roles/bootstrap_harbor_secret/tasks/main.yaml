@@ -177,3 +177,59 @@
             REGISTRY_PASSWD: "{{ harbor_registry_password | b64encode }}"
             REGISTRY_HTPASSWD: "{{ ('harbor_registry_user:' ~ harbor_registry_bcrypt.stdout) | b64encode }}"
         kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+
+# ── Dragonfly manager admin (Harbor P2P preheat) ──────────────────────
+# The Dragonfly manager seeds a "root" console user with the public default
+# password "dragonfly". Harbor's preheat provider needs a Dragonfly personal
+# access token, which only a signed-in user can mint, so the Harbor bootstrap
+# Job signs in, replaces the default password with this generated one (first
+# run only), and creates the token. Generated once and re-used; the manager
+# allows 8-20 characters. Source of truth: dragonfly-system/dragonfly-admin
+# (for operators); harbor/dragonfly-admin is the copy the bootstrap Job reads.
+- name: bootstrap dragonfly manager admin credentials
+  when: lookup('env', 'ENABLE_DRAGONFLY') == 'true'
+  no_log: true
+  block:
+    # Normally created by bootstrap_pki_secret; also here because
+    # setup-applications.py runs this role without it.
+    - name: create dragonfly-system namespace
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: dragonfly-system
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+
+    - name: read existing dragonfly admin secret
+      kubernetes.core.k8s_info:
+        kind: Secret
+        name: dragonfly-admin
+        namespace: dragonfly-system
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+      register: dragonfly_admin_existing
+
+    - name: generate dragonfly admin credentials if absent
+      ansible.builtin.set_fact:
+        _dragonfly_admin_data: >-
+          {{ dragonfly_admin_existing.resources[0].data
+             if dragonfly_admin_existing.resources | length > 0 else
+             {'username': 'root' | b64encode,
+              'password': lookup('password', '/dev/null length=20 chars=ascii_letters,digits') | b64encode} }}
+
+    - name: store dragonfly admin credentials
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: dragonfly-admin
+            namespace: "{{ item }}"
+          type: Opaque
+          data: "{{ _dragonfly_admin_data }}"
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+      loop:
+        - dragonfly-system
+        - harbor

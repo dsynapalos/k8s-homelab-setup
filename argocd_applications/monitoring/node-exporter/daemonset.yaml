@@ -32,10 +32,10 @@ spec:
         - --path.udev.data=/host/root/run/udev/data
         - --no-collector.wifi
         - --no-collector.hwmon
-        - --collector.filesystem.ignored-mount-points=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/pods/.+)($|/)
+        - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/pods/.+)($|/)
         - --collector.netclass.ignored-devices=^(veth.*)$
         name: node-exporter
-        image: harbor.k8s.local/dockerhub-cache/prom/node-exporter:v1.10.2
+        image: harbor.k8s.local/dockerhub-cache/prom/node-exporter:v1.13.1
         ports:
           - containerPort: 9100
             hostPort: 9100

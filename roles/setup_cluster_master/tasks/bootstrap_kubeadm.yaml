@@ -90,6 +90,20 @@
     - inventory_hostname == 'k8s-control-1'
     - k8s_vip | default('') | length > 0
 
+# --- kube-vip on an existing cluster ---
+# The manifest above is only written while bootstrapping. On later runs it is
+# re-rendered (KUBE_VIP_VERSION bumps, template changes) on the control planes
+# that already run kube-vip, one node at a time.
+- name: Update kube-vip on existing control planes, one at a time
+  ansible.builtin.include_tasks: update_kube_vip.yaml
+  loop: "{{ groups['k8s-control'] }}"
+  loop_control:
+    loop_var: kube_vip_host
+  when:
+    - inventory_hostname == 'k8s-control-1'  # runs once, delegates per node
+    - k8s_vip | default('') | length > 0
+    - admin_conf_stat.stat.exists
+
 # --- Secondary control planes: kubeadm join --control-plane ---
 # Only mint a join token / re-upload certs when this node has not joined yet.
 # The token and certificate key are credentials: keep them out of the logs.

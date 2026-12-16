@@ -10,9 +10,11 @@ Without kube-state-metrics, the monitoring stack has no visibility into Kubernet
 
 ## How It's Configured
 
-**Deployment**: Single replica (`registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.18.0`) in the `monitoring` namespace.
+**Deployment**: Single replica (`registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`) in the `monitoring` namespace.
 
-**RBAC**: Dedicated ServiceAccount with a ClusterRole granting read-only (`list`, `watch`) access to all standard Kubernetes resource types. This is required because kube-state-metrics needs cluster-wide visibility to generate accurate counts and status metrics.
+**RBAC**: Dedicated ServiceAccount with a ClusterRole granting read-only (`list`, `watch`) access to all standard Kubernetes resource types. This is required because kube-state-metrics needs cluster-wide visibility to generate accurate counts and status metrics. Since v2.20 that includes `validatingadmissionpolicies` and `validatingadmissionpolicybindings` (`admissionregistration.k8s.io`).
+
+**Resources (`--resources`)**: an explicit list — the v2.21 defaults minus `mutatingadmissionpolicies` and `mutatingadmissionpolicybindings`. kube-state-metrics watches those at `admissionregistration.k8s.io/v1`, which Kubernetes 1.35 does not serve (MutatingAdmissionPolicy is beta and off by default there), so the lists would only fail. Re-add them (with RBAC) once the cluster runs a release that serves the `v1` API, and compare the list with the new version's defaults when upgrading.
 
 **Ports**:
 - `8080` — primary metrics endpoint (`/metrics`), exposes all kube_* metrics
@@ -67,7 +69,9 @@ curl -s http://localhost:8889/metrics | grep kube_pod_status_phase | head -5
 
 **Metrics missing in Thanos/Grafana**: Verify the kube-state-metrics Service has `prometheus.io/scrape: "true"` and `prometheus.io/port: "8080"` annotations. Check OTel Collector logs for scrape errors targeting `kube-state-metrics`.
 
-**High cardinality**: kube-state-metrics generates one time series per Kubernetes object. In large clusters, this can be significant. The default configuration exposes all resource types; disable unused collectors via `--resources` flag if needed.
+**High cardinality**: kube-state-metrics generates one time series per Kubernetes object. In large clusters, this can be significant. Trim the explicit `--resources` list in `deployment.yaml` to disable unused collectors.
+
+**`failed to list` / `forbidden` errors after an upgrade**: a new kube-state-metrics release enabled another resource type by default. Either grant `list`/`watch` on it in `clusterrole.yaml` or leave it out of `--resources` (required when the cluster does not serve that API version).
 
 ## Links
 

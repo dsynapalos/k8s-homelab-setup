@@ -4,13 +4,11 @@ metadata:
   name: rook-ceph-operator-config
   namespace: rook-ceph
 data:
-  # Single replica for CSI provisioners in single-node cluster
-  CSI_PROVISIONER_REPLICAS: "1"
-  CSI_ENABLE_CEPHFS_SNAPSHOTTER: "true"
-  CSI_ENABLE_RBD_SNAPSHOTTER: "true"
   # Discovery daemon disabled: OSDs come from the CephCluster deviceFilter, and
   # the rook-discover DaemonSet has no role-taint tolerations (it could not
   # schedule on any tainted worker anyway).
   ROOK_ENABLE_DISCOVERY_DAEMON: "false"
-  # Disable host networking for single-node test cluster
-  ROOK_CSI_ENABLE_HOST_NETWORK: "false"
+  # Since Rook v1.20 the CSI settings (provisioner replicas, snapshotters, host
+  # networking) no longer live here; they are configured on the ceph-csi-operator
+  # OperatorConfig (csi-operator-config-patch.yaml). Its defaults already match
+  # the old values: volumeSnapshot snapshotters on, hostNetwork off.

@@ -1,0 +1,163 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: qwen3
+  name: qwen3
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qwen3
+  template:
+    metadata:
+      labels:
+        app: qwen3
+    spec:
+      nodeSelector:
+        compute: cuda
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      - key: role
+        operator: Equal
+        value: platform
+        effect: NoSchedule
+      runtimeClassName: nvidia
+
+      initContainers:
+        - name: model-pull
+          image: ollama/ollama:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              ollama serve &
+              sleep 15
+              ollama pull qwen3:4b
+              pkill ollama
+          volumeMounts:
+            - name: ollama-models
+              mountPath: /root/.ollama
+
+      containers:
+        - name: qwen3
+          image: ollama/ollama:latest
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 11434
+              name: http-qwen3
+              protocol: TCP
+
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:11434"
+
+            # Helps reduce memory pressure on small GPUs.
+            - name: OLLAMA_KEEP_ALIVE
+              value: "24h"
+
+            # Allow requests from internal services and ingress.
+            - name: OLLAMA_ORIGINS
+              value: "*"
+
+          readinessProbe:
+            httpGet:
+              path: /api/tags
+              port: 11434
+              scheme: HTTP
+            initialDelaySeconds: 30
+            timeoutSeconds: 5
+            periodSeconds: 30
+            successThreshold: 1
+            failureThreshold: 3
+
+          livenessProbe:
+            httpGet:
+              path: /api/tags
+              port: 11434
+              scheme: HTTP
+            initialDelaySeconds: 60
+            timeoutSeconds: 5
+            periodSeconds: 30
+            successThreshold: 1
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: 500m
+              memory: 4Gi
+              nvidia.com/gpu: 1
+            limits:
+              cpu: 4000m
+              memory: 8Gi
+              nvidia.com/gpu: 1
+
+          volumeMounts:
+            - name: ollama-models
+              mountPath: /root/.ollama
+
+      volumes:
+        - name: ollama-models
+          persistentVolumeClaim:
+            claimName: qwen3-models-pvc
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-models-pvc
+spec:
+  storageClassName: rook-ceph-block
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen3
+spec:
+  type: ClusterIP
+  selector:
+    app: qwen3
+  sessionAffinity: None
+  ports:
+    - port: 11434
+      targetPort: http-qwen3
+      protocol: TCP
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: qwen3-ingress
+  labels:
+    app: qwen3
+  annotations:
+    cert-manager.io/cluster-issuer: homelab-ca-issuer
+    ingress.cilium.io/force-https: "enabled"
+spec:
+  ingressClassName: cilium
+  tls:
+    - hosts:
+        - qwen3.k8s.local
+      secretName: qwen3-tls
+  rules:
+    - host: qwen3.k8s.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: qwen3
+                port:
+                  number: 11434

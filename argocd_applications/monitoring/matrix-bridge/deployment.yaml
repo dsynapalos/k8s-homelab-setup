@@ -22,7 +22,7 @@ spec:
         effect: NoSchedule
       initContainers:
       - name: generate-config
-        image: harbor.k8s.local/dockerhub-cache/library/alpine:3.21
+        image: harbor.k8s.local/dockerhub-cache/library/alpine:3.24
         command:
         - /bin/sh
         - -c
@@ -115,7 +115,7 @@ spec:
       containers:
       # ── Alertmanager webhook receiver ──────────────────────────────
       - name: alertmanager
-        image: harbor.k8s.local/dockerhub-cache/metio/matrix-alertmanager-receiver:2026.2.11
+        image: harbor.k8s.local/dockerhub-cache/metio/matrix-alertmanager-receiver:2026.12.9
         args:
         - "--config-path"
         - "/config/config.yml"
@@ -145,7 +145,7 @@ spec:
           periodSeconds: 10
       # ── Harbor vulnerability scan webhook receiver ─────────────────
       - name: harbor
-        image: harbor.k8s.local/dockerhub-cache/library/python:3.12-alpine
+        image: harbor.k8s.local/dockerhub-cache/library/python:3.15-alpine3.25
         command: ["python", "/app/harbor-webhook-handler.py"]
         ports:
         - containerPort: 3001

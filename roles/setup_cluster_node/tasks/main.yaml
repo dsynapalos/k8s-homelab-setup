@@ -1,4 +1,13 @@
+# On a running cluster, stop early if K8S_VERSION is not a valid upgrade step
+- include_role:
+    name: upgrade_kubernetes
+    tasks_from: check.yaml
+
 - include_role:
     name: setup_os
+
+# Running cluster with a new K8S_VERSION: workers follow the control planes
+- include_role:
+    name: upgrade_kubernetes
 
 - include_tasks: join_node.yaml

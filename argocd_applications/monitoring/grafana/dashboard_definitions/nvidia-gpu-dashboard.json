@@ -63,7 +63,7 @@
             }
           },
           "mappings": [],
-          "max": 100,
+          "max": 1,
           "min": 0,
           "thresholds": {
             "mode": "absolute",
@@ -74,11 +74,11 @@
               },
               {
                 "color": "red",
-                "value": 80
+                "value": 0.8
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percentunit"
         },
         "overrides": []
       },
@@ -107,8 +107,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_GPU_UTIL) by (gpu, Hostname)",
-          "legendFormat": "GPU {{gpu}} - {{Hostname}}",
+          "expr": "max(DCGM_FI_DEV_GPU_UTIL_RATIO) by (gpu, hostname)",
+          "legendFormat": "GPU {{gpu}} - {{hostname}}",
           "refId": "A"
         }
       ],
@@ -169,7 +169,7 @@
               }
             ]
           },
-          "unit": "decmbytes"
+          "unit": "bytes"
         },
         "overrides": []
       },
@@ -198,8 +198,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_FB_USED) by (gpu, Hostname)",
-          "legendFormat": "Used - GPU {{gpu}} - {{Hostname}}",
+          "expr": "max(DCGM_FI_DEV_FB_USED_BYTES) by (gpu, hostname)",
+          "legendFormat": "Used - GPU {{gpu}} - {{hostname}}",
           "refId": "A"
         },
         {
@@ -207,8 +207,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_FB_FREE) by (gpu, Hostname)",
-          "legendFormat": "Free - GPU {{gpu}} - {{Hostname}}",
+          "expr": "max(DCGM_FI_DEV_FB_FREE_BYTES) by (gpu, hostname)",
+          "legendFormat": "Free - GPU {{gpu}} - {{hostname}}",
           "refId": "B"
         }
       ],
@@ -302,8 +302,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_GPU_TEMP) by (gpu, Hostname)",
-          "legendFormat": "GPU {{gpu}} - {{Hostname}}",
+          "expr": "max(DCGM_FI_DEV_GPU_TEMP_CELSIUS) by (gpu, hostname)",
+          "legendFormat": "GPU {{gpu}} - {{hostname}}",
           "refId": "A"
         }
       ],
@@ -393,8 +393,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_POWER_USAGE) by (gpu, Hostname)",
-          "legendFormat": "GPU {{gpu}} - {{Hostname}}",
+          "expr": "max(DCGM_FI_DEV_BOARD_POWER_WATTS) by (gpu, hostname)",
+          "legendFormat": "GPU {{gpu}} - {{hostname}}",
           "refId": "A"
         }
       ],
@@ -484,8 +484,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_SM_CLOCK) by (gpu, Hostname) * 1000000",
-          "legendFormat": "SM Clock - GPU {{gpu}} - {{Hostname}}",
+          "expr": "max(DCGM_FI_DEV_SM_CLOCK_HERTZ) by (gpu, hostname)",
+          "legendFormat": "SM Clock - GPU {{gpu}} - {{hostname}}",
           "refId": "A"
         },
         {
@@ -493,8 +493,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_MEM_CLOCK) by (gpu, Hostname) * 1000000",
-          "legendFormat": "Mem Clock - GPU {{gpu}} - {{Hostname}}",
+          "expr": "max(DCGM_FI_DEV_MEMORY_CLOCK_HERTZ) by (gpu, hostname)",
+          "legendFormat": "Mem Clock - GPU {{gpu}} - {{hostname}}",
           "refId": "B"
         }
       ],
@@ -521,15 +521,15 @@
               },
               {
                 "color": "yellow",
-                "value": 70
+                "value": 0.7
               },
               {
                 "color": "red",
-                "value": 90
+                "value": 0.9
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percentunit"
         },
         "overrides": []
       },
@@ -557,7 +557,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_GPU_UTIL) by (gpu)",
+          "expr": "max(DCGM_FI_DEV_GPU_UTIL_RATIO) by (gpu)",
           "legendFormat": "GPU {{gpu}}",
           "refId": "A"
         }
@@ -621,7 +621,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(DCGM_FI_DEV_GPU_TEMP) by (gpu)",
+          "expr": "max(DCGM_FI_DEV_GPU_TEMP_CELSIUS) by (gpu)",
           "legendFormat": "GPU {{gpu}}",
           "refId": "A"
         }

@@ -9,7 +9,8 @@
 
 Homelab Kubernetes cluster automation — Python entry points drive Ansible Runner to provision VMs on Proxmox, initialize a kubeadm cluster with Cilium CNI, and deploy applications via ArgoCD GitOps. See [`README.md`](README.md) for the component summary and quick start.
 
-- **Purpose**: Homelab/learning project — single Proxmox host, single-replica components, relaxed security
+- **Purpose**: Homelab/learning project — single Proxmox host, one control plane, single-replica components, relaxed security
+- **Nodes**: `k8s-control-1`, two infra workers (`k8s-node-1`, `k8s-node-3`: Rook-Ceph's two replicas need two hosts) and one platform worker (`k8s-node-2`). A second control plane adds no availability (etcd quorum needs both); HA needs three
 - **Stack**: Python + Ansible Runner + kubeadm + CRI-O + Cilium + ArgoCD
 - **Storage**: Rook-Ceph (required)
 - **Optional layers**: Istio Ambient, external CephFS CSI, NVIDIA GPU passthrough, Dragonfly P2P, Sveltos orchestration
@@ -230,6 +231,7 @@ Every role must be safe to re-run. Key patterns:
 - kubeadm init: `creates: /etc/kubernetes/admin.conf`
 - kubeadm join: `stat` the node's `admin.conf` (control plane) / `kubelet.conf` (worker) first; join tokens and certificate keys are only minted for nodes that have not joined
 - VM provisioning: the autoinstall reinstall rescue only runs for VMs created in the current run — a pre-existing VM that reports no IP fails the run instead of being wiped
+- Kubernetes/CRI-O upgrade: `upgrade_kubernetes` acts only on joined nodes whose kubelet or CRI-O minor differs from `K8S_VERSION`/`CRIO_VERSION`; `kubeadm upgrade apply` is skipped once `kubeadm-config` reports the target version
 - kube-vip: guarded by `admin_conf_stat` on primary control plane (`delegate_to: k8s-control-1`, `run_once: true`). Primary mounts `super-admin.conf` (K8s 1.29+ RBAC-free), secondaries mount `admin.conf`.
 
 ---
@@ -240,6 +242,8 @@ Every role must be safe to re-run. Key patterns:
 |-------------|-------|
 | New application | Create manifests in `argocd_applications/`, add Application CR to `cluster-apps/infra/` or `platform/`, add taint toleration matching the target tier (`role=infra` or `role=platform`), create Sveltos ClusterProfile in `sveltos_profiles/` (if using Sveltos), create doc in `docs/applications/`, update [`docs/README.md`](docs/README.md) catalog. Credentials: generate them in an Ansible role (see `bootstrap_oidc_secrets`) and reference the Secret — never commit them. A feature-flagged app also needs an exclude entry in `roles/bootstrap_applications` and a filter in `roles/bootstrap_sveltos` |
 | New node | Update `.env` and `inventory/k8s.yaml`, run `setup-clusters.py` |
+| Remove a node | Drain it and remove it from the cluster by hand ([`configuration.md`](docs/infrastructure/configuration.md#removing-a-node): etcd member and kube-vip first for a control plane), destroy the VM, then remove it from `inventory/k8s.yaml` and `.env`. `setup-clusters.py` never removes nodes |
+| Kubernetes upgrade | Raise `K8S_VERSION` and `CRIO_VERSION` by one minor in `.env`, check platform component compatibility, run `setup-clusters.py`; repeat per minor (the `upgrade_kubernetes` role runs kubeadm upgrade, then cordons, upgrades and **reboots** one node at a time, control planes first). Never restart CRI-O into a new minor under running pods: it removes every container of the node |
 | New optional feature | Add `ENABLE_*` to `example.env`, conditionals in roles (`lookup('env', 'ENABLE_X') == 'true'`), add the flag and its required variables to `roles/validate_env`, document in [`docs/infrastructure/configuration.md`](docs/infrastructure/configuration.md) |
 | Config change | Update `.env`, choose entry point based on scope |
 

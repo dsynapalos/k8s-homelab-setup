@@ -10,7 +10,9 @@ Prometheus stores metrics and Thanos provides long-term queryability, but neithe
 
 ## How It's Configured
 
-**Deployment**: Single replica (`grafana/grafana:12.3.3`) in the `monitoring` namespace.
+**Deployment**: Single replica (`grafana/grafana:13.4.0`) in the `monitoring` namespace.
+
+**Bundled data-source plugins**: since Grafana 13.2 the Prometheus, Loki and Jaeger data sources ship as bundled plugins (same plugin IDs, so the provisioned `type:` values are unchanged). By default Grafana would fetch newer versions of them from grafana.com on every start — and with no persistent volume that means every pod start — so `GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false` keeps the versions shipped in the image.
 
 **Datasource**: Three datasources are provisioned:
 
@@ -51,7 +53,7 @@ The local admin is a break-glass account only: the login form is disabled (`GF_A
 - All dashboards reference datasource `uid: prometheus` which points to Thanos Query
 - **KSM v2.x metric compatibility**: Dashboards use KSM v2.x metric names (`kube_namespace_created`, `kube_deployment_created`, `kube_statefulset_created`, `kube_daemonset_created`, `kube_horizontalpodautoscaler_info`, `kube_networkpolicy_created`, `kube_endpointslice_info`). The v1.x `*_labels` metrics were removed in KSM 2.0.
 - **k8s-views-nodes `$instance` variable**: Resolved via `node_cpu_seconds_total{node="$node", cluster="$cluster"}` instead of `node_uname_info{nodename}`. The OTel Collector adds a `node` label to all metrics from the prometheus scrape jobs (kubelet, cAdvisor, service endpoints). This avoids dependency on `hostNetwork` for hostname resolution.
-- **`$cluster` template variable**: Dashboards populate `$cluster` from `label_values(kube_node_info, cluster)`. The OTel Collector's `prometheusremotewrite` exporters stamp `external_labels: {cluster: homelab}` on every metric to satisfy this.
+- **`$cluster` template variable**: Dashboards populate `$cluster` from `label_values(kube_node_info, cluster)`. The OTel Collector's `prometheus_remote_write` exporters stamp `external_labels: {cluster: homelab}` on every metric to satisfy this.
 
 ## Integration Points
 

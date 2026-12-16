@@ -42,7 +42,7 @@ spec:
         effect: NoSchedule
       initContainers:
       - name: generate-config
-        image: harbor.k8s.local/dockerhub-cache/matrixdotorg/synapse:v1.147.1
+        image: harbor.k8s.local/dockerhub-cache/matrixdotorg/synapse:v1.167.0
         command:
         - /bin/sh
         - -c
@@ -120,7 +120,7 @@ spec:
           readOnly: true
       containers:
       - name: synapse
-        image: harbor.k8s.local/dockerhub-cache/matrixdotorg/synapse:v1.147.1
+        image: harbor.k8s.local/dockerhub-cache/matrixdotorg/synapse:v1.167.0
         command: ["python", "-m", "synapse.app.homeserver"]
         env:
         - name: SSL_CERT_FILE

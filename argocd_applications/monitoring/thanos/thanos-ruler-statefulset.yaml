@@ -26,7 +26,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: thanos-ruler
-        image: harbor.k8s.local/quay-cache/thanos/thanos:v0.41.0
+        image: harbor.k8s.local/quay-cache/thanos/thanos:v0.42.5
         args:
         - rule
         - --log.level=info

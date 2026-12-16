@@ -12,11 +12,18 @@ spec:
   sources:
     - repoURL: https://dragonflyoss.github.io/helm-charts/
       chart: dragonfly
-      targetRevision: 1.6.14
+      targetRevision: 1.11.3
       helm:
         releaseName: dragonfly
         valuesObject:
           clusterDomain: cluster.local
+          # Global probe settings (chart >= 1.7 applies them to all components).
+          # The chart default (10s period, 3s timeout, 2 failures) killed the
+          # dfdaemon mid-pull on a loaded node, breaking image pulls with EOF.
+          livenessProbe:
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
 
           # ============================================================
           # Manager: single replica on infra nodes
@@ -27,7 +34,7 @@ spec:
             image:
               registry: docker.io
               repository: dragonflyoss/manager
-              tag: v2.4.2
+              tag: v2.5.5
             resources:
               requests:
                 cpu: 100m
@@ -72,7 +79,7 @@ spec:
             image:
               registry: docker.io
               repository: dragonflyoss/scheduler
-              tag: v2.4.2
+              tag: v2.5.5
             resources:
               requests:
                 cpu: 100m
@@ -100,7 +107,7 @@ spec:
             image:
               registry: docker.io
               repository: dragonflyoss/client
-              tag: v1.2.11
+              tag: v1.5.16
             resources:
               requests:
                 cpu: 100m
@@ -159,7 +166,7 @@ spec:
             image:
               registry: docker.io
               repository: dragonflyoss/client
-              tag: v1.2.11
+              tag: v1.5.16
             hostNetwork: true
             resources:
               requests:
@@ -210,8 +217,10 @@ spec:
                 interval: 900s
                 policy:
                   taskTTL: 720h
-                  distHighThresholdPercent: 90
-                  distLowThresholdPercent: 70
+                  # renamed from dist*ThresholdPercent (client v1.5 keeps the old
+                  # names only as aliases; the chart now sets disk* itself)
+                  diskHighThresholdPercent: 90
+                  diskLowThresholdPercent: 70
             extraVolumes:
               - name: dragonfly-ca
                 secret:
@@ -233,6 +242,9 @@ spec:
               password: dragonfly
               database: manager
             primary:
+              # MySQL 8.4 disables mysql_native_password by default; the users
+              # created by the previous MySQL 8.0 subchart still use it.
+              extraFlags: "--mysql-native-password=ON"
               service:
                 port: 3306
               persistence:
@@ -250,30 +262,29 @@ spec:
           # ============================================================
           # Redis: single-replica on infra nodes (scheduler backend)
           # ============================================================
+          # Chart >= 1.10: "redis" is an alias for the official Valkey chart
+          # (the Bitnami-style keys image/auth.password/master.* are ignored).
           redis:
             enable: true
-            image:
-              repository: bitnamilegacy/redis
             auth:
               enabled: true
-              password: dragonfly
-            master:
-              service:
-                ports:
-                  redis: 6379
-              persistence:
-                enabled: true
-                size: 2Gi
-                storageClass: rook-ceph-block
-              tolerations:
-                - key: role
-                  operator: Equal
-                  value: infra
-                  effect: NoSchedule
-              nodeSelector:
-                role: infra
-            replica:
-              replicaCount: 0
+              aclUsers:
+                default:
+                  permissions: '~* &* +@all'
+                  password: dragonfly
+            service:
+              port: 6379
+            persistence:
+              enabled: true
+              size: 2Gi
+              storageClass: rook-ceph-block
+            tolerations:
+              - key: role
+                operator: Equal
+                value: infra
+                effect: NoSchedule
+            nodeSelector:
+              role: infra
     - repoURL: "git@gitlab.com:dsynapalos/cluster-setup.git"
       targetRevision: main
       path: argocd_applications/infrastructure/dragonfly

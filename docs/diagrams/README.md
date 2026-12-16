@@ -12,7 +12,7 @@ This directory contains all architecture diagrams for the cluster-setup project.
 |---------|-------------|
 | [ansible-pipeline.svg](ansible-pipeline.svg) | The 15-play Ansible pipeline — shows which Python entry points trigger which playbooks, the execution order, and where artifacts are produced |
 | [gitops-app-of-apps.svg](gitops-app-of-apps.svg) | ArgoCD app-of-apps hierarchy — parent app, platform tier (sync waves 1–3), services tier (wave 4), and individual Application CRs |
-| [infrastructure-overview.svg](infrastructure-overview.svg) | Physical and virtual infrastructure — two Proxmox hosts, control-plane and worker VMs, kube-vip HA, secondary storage pools |
+| [infrastructure-overview.svg](infrastructure-overview.svg) | Physical and virtual infrastructure — two Proxmox hosts, the control-plane and worker VMs, the kube-vip VIP, secondary storage pools |
 | [networking-architecture.svg](networking-architecture.svg) | Network stack — Cilium CNI, L2 announcements, LoadBalancer IP pool, Ingress Controller, optional Istio Ambient mesh, CoreDNS |
 | [storage-architecture.svg](storage-architecture.svg) | Storage options — Rook-Ceph in-cluster (MON/MGR/OSD/MDS/RGW, 2× replication, block/filesystem/object StorageClasses) and external CephFS CSI |
 | [service-dependency-graph.svg](service-dependency-graph.svg) | Service dependency graph — all components across infra and platform tiers with data-flow edges (Thanos, OTel Collector, Loki, Grafana, cert-manager, Keycloak, Harbor, etc.) |

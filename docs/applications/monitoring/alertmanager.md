@@ -10,7 +10,7 @@ Metrics without alerting are just dashboards you'd need to watch 24/7. Alertmana
 
 ## How It's Configured
 
-**Deployment**: Single replica (`prom/alertmanager:v0.31.1`) in the `monitoring` namespace. Alert state (silences, notification log) is stored on the `alertmanager-data` PVC (1Gi, `rook-ceph-block`, ReadWriteOnce) mounted at `/alertmanager`, so it survives pod restarts. Because the volume is RWO, the Deployment uses the `Recreate` strategy, and the pod sets `securityContext.fsGroup: 65534` (the image runs as `nobody`).
+**Deployment**: Single replica (`prom/alertmanager:v0.35.1`) in the `monitoring` namespace. Alert state (silences, notification log) is stored on the `alertmanager-data` PVC (1Gi, `rook-ceph-block`, ReadWriteOnce) mounted at `/alertmanager`, so it survives pod restarts. Because the volume is RWO, the Deployment uses the `Recreate` strategy, and the pod sets `securityContext.fsGroup: 65534` (the image runs as `nobody`).
 
 **Routing**:
 - All alerts are grouped by `alertname`, `cluster`, and `service`

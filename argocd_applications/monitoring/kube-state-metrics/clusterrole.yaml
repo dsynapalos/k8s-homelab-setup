@@ -64,6 +64,9 @@ rules:
   resources:
   - mutatingwebhookconfigurations
   - validatingwebhookconfigurations
+  # default resources since kube-state-metrics v2.20
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
   verbs: ["list", "watch"]
 - apiGroups: ["networking.k8s.io"]
   resources:

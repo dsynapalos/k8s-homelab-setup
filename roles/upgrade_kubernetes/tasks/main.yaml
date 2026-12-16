@@ -1,0 +1,179 @@
+---
+# Upgrade a running cluster to the latest patch of K8S_VERSION (one minor per
+# run) and/or CRI-O to CRIO_VERSION; check.yaml has decided per host. Order,
+# as kubeadm documents it:
+#   control-plane play: k8s-control-1 runs `kubeadm upgrade apply` (API
+#     server, controller manager, scheduler, etcd, CoreDNS); then each control
+#     plane in turn is cordoned, runs `kubeadm upgrade node` (not control-1),
+#     gets the new kubelet and CRI-O, reboots and is uncordoned.
+#   worker play: the same per-node steps, one worker at a time, once every
+#     control-plane kubelet runs K8S_VERSION.
+# Nodes are cordoned but not drained: single-replica workloads (CloudNativePG
+# primaries, Ceph mons and OSDs) have disruption budgets that would block a
+# drain, and the reboot stops everything anyway. Only the pods with Ceph
+# volumes are moved first (see upgrade_node.yaml). The skew policy allows the
+# 1-minor gap between the upgraded control plane and the kubelets meanwhile.
+
+- name: Upgrade the control plane on k8s-control-1
+  when:
+    - inventory_hostname == 'k8s-control-1'
+    - k8s_node_upgrade | bool
+  block:
+    - name: Upgrade kubeadm to the latest {{ K8S_VERSION }} patch
+      ansible.builtin.apt:
+        name: kubeadm
+        state: latest
+        update_cache: true
+        allow_change_held_packages: true
+      register: k8s_kubeadm_pkg
+      retries: 5
+      delay: 10
+      until: k8s_kubeadm_pkg is success
+
+    - name: Read the target Kubernetes version
+      ansible.builtin.command: kubeadm version -o short
+      register: k8s_target_version
+      changed_when: false
+
+    - name: Read the control plane version
+      kubernetes.core.k8s_info:
+        kind: ConfigMap
+        namespace: kube-system
+        name: kubeadm-config
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+      register: k8s_kubeadm_config
+      delegate_to: localhost
+      become: false
+      retries: 5
+      delay: 10
+      until: k8s_kubeadm_config is success
+
+    # kubeadm deploys its default etcd for the target version unless the
+    # ClusterConfiguration pins etcd.local.imageTag (`kubeadm upgrade node` on
+    # the other control planes reads the same pin). ETCD_IMAGE_TAG (optional)
+    # sets the pin for this upgrade, empty removes it. Needed when kubeadm's
+    # default is too old for the next etcd minor: etcd 3.7 (kubeadm 1.37)
+    # requires a cluster on 3.6.11 or later, kubeadm 1.36 deploys 3.6.8.
+    - name: Pin or unpin the etcd version for the upgrade
+      kubernetes.core.k8s:
+        state: present
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+        definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: kubeadm-config
+            namespace: kube-system
+          data:
+            ClusterConfiguration: "{{ k8s_cluster_config | combine({'etcd': {'local': k8s_etcd_local}}) | to_nice_yaml(indent=2) }}"
+      vars:
+        k8s_cluster_config: "{{ k8s_kubeadm_config.resources[0].data.ClusterConfiguration | from_yaml }}"
+        k8s_etcd_tag: "{{ lookup('env', 'ETCD_IMAGE_TAG') }}"
+        k8s_etcd_local: >-
+          {{ (k8s_cluster_config.etcd.local | dict2items | rejectattr('key', 'equalto', 'imageTag') | items2dict)
+             | combine({'imageTag': k8s_etcd_tag} if k8s_etcd_tag | length > 0 else {}) }}
+      when: >-
+        (k8s_kubeadm_config.resources[0].data.ClusterConfiguration | from_yaml).etcd.local.imageTag | default('')
+        != lookup('env', 'ETCD_IMAGE_TAG')
+      register: k8s_etcd_pin
+      retries: 5
+      delay: 10
+      until: k8s_etcd_pin is success
+      delegate_to: localhost
+      become: false
+
+    # Re-runs skip this once the control plane is at the target version.
+    # kubeadm backs up the etcd data directory under /etc/kubernetes/tmp first.
+    # kube-proxy stays off: the ClusterConfiguration records proxy.disabled
+    # from `kubeadm init --skip-phases=addon/kube-proxy`.
+    - name: kubeadm upgrade apply {{ k8s_target_version.stdout }}
+      ansible.builtin.command:
+        cmd: kubeadm upgrade apply {{ k8s_target_version.stdout }} --yes
+      when: >-
+        (k8s_kubeadm_config.resources[0].data.ClusterConfiguration | from_yaml).kubernetesVersion
+        != k8s_target_version.stdout
+      register: k8s_upgrade_apply
+
+    - name: Show the kubeadm upgrade apply output
+      ansible.builtin.debug:
+        msg: "{{ k8s_upgrade_apply.stdout_lines[-12:] }}"
+      when: k8s_upgrade_apply is changed
+
+# A kubelet must never be newer than the API servers: stop here unless the
+# control plane is at K8S_VERSION (e.g. after a failed upgrade apply).
+- name: Read the control plane version before upgrading kubelets
+  kubernetes.core.k8s_info:
+    kind: ConfigMap
+    namespace: kube-system
+    name: kubeadm-config
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  register: k8s_control_plane_config
+  delegate_to: localhost
+  become: false
+  retries: 5
+  delay: 10
+  until: k8s_control_plane_config is success
+  run_once: true
+  when: >-
+    (ansible_play_hosts | map('extract', hostvars, 'k8s_node_maintenance') | map('bool') | select | list | length > 0)
+    or (ansible_play_hosts | map('extract', hostvars, 'k8s_upgrade_cordoned') | map('bool') | select | list | length > 0)
+
+- name: Check that the control plane runs {{ K8S_VERSION }}
+  ansible.builtin.assert:
+    that:
+      - k8s_control_plane_version is version(K8S_VERSION | string, '>=')
+    fail_msg: >-
+      The control plane runs {{ k8s_control_plane_version }}, so the kubelets
+      cannot move to {{ K8S_VERSION }} yet. Check the kubeadm upgrade apply
+      output on k8s-control-1.
+    quiet: true
+  vars:
+    k8s_control_plane_version: >-
+      {{ ((k8s_control_plane_config.resources[0].data.ClusterConfiguration | from_yaml).kubernetesVersion)
+         | regex_replace('^v', '') | regex_search('^[0-9]+[.][0-9]+') }}
+  run_once: true
+  when: k8s_control_plane_config is not skipped
+
+# Workers only follow once every control plane runs K8S_VERSION (a failed
+# control-plane play must not let worker kubelets get ahead of an API server).
+- name: Read the control-plane nodes before upgrading workers
+  kubernetes.core.k8s_info:
+    kind: Node
+    label_selectors:
+      - node-role.kubernetes.io/control-plane
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  register: k8s_control_plane_nodes
+  delegate_to: localhost
+  become: false
+  retries: 5
+  delay: 10
+  until: k8s_control_plane_nodes is success
+  run_once: true
+  when:
+    - k8s_control_plane_config is not skipped
+    - inventory_hostname in groups['k8s-nodes']
+
+- name: Check that every control plane runs {{ K8S_VERSION }}
+  ansible.builtin.assert:
+    that:
+      - k8s_cp_behind | length == 0
+    fail_msg: >-
+      Control planes not on {{ K8S_VERSION }} yet: {{ k8s_cp_behind | join(', ') }}.
+      Re-run setup-clusters.py; workers are upgraded after the control planes.
+    quiet: true
+  vars:
+    k8s_cp_behind: >-
+      {{ k8s_control_plane_nodes.resources
+         | rejectattr('status.nodeInfo.kubeletVersion', 'match', '^v' ~ (K8S_VERSION | string | regex_escape) ~ '[.]')
+         | map(attribute='metadata.name') | list }}
+  run_once: true
+  when: k8s_control_plane_nodes is not skipped
+
+- name: Upgrade each node in turn
+  ansible.builtin.include_tasks: upgrade_node.yaml
+  loop: "{{ ansible_play_hosts | select('in', groups['k8s']) | list }}"
+  loop_control:
+    loop_var: k8s_upgrade_host
+  when:
+    - inventory_hostname == ansible_play_hosts[0]  # runs once, delegates per node
+    - k8s_control_plane_config is not skipped

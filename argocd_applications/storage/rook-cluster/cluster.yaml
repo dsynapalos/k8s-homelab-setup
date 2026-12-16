@@ -5,12 +5,53 @@ metadata:
   namespace: rook-ceph
 spec:
   cephVersion:
-    image: quay.io/ceph/ceph:v19.2.3
+    # Ceph Tentacle (v20); Squid (v19) reached end of life 2026-12. Rook 1.21
+    # supports Squid and Tentacle (Umbrella v21 is not documented yet).
+    image: quay.io/ceph/ceph:v20.2.5-20261028
     allowUnsupported: false
+  # CVE-2025-30156: Ceph >= 19.2.6/20.2.4 reports HEALTH_ERR until daemon CephX
+  # keys are rotated (Rook quick-resolution guide).
+  security:
+    cephx:
+      daemon:
+        keyRotationPolicy: KeyGeneration
+        keyGeneration: 2
+      # CSI keys are used by kernel RBD/CephFS mounts, and aes256k needs node
+      # kernels >= 7.0 (Ubuntu 24.04 runs 6.8). Without an explicit type a new
+      # Tentacle cluster creates aes256k keys and every PVC mount fails.
+      csi:
+        keyType: aes
+      # No mirror peers here, so this key can move to aes256k right away.
+      rbdMirrorPeer:
+        keyRotationPolicy: KeyGeneration
+        keyGeneration: 2
+        keyType: aes256k
+  # The aes CSI keys keep three AUTH_INSECURE_* warnings (HEALTH_WARN) up until
+  # the node kernels reach 7.0. Muted as the Rook key-rotation guide suggests;
+  # set them to "unmute" after migrating the CSI keys to aes256k. Removing an
+  # entry does not unmute it. AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE is left
+  # visible: it clears 2-3 hours after the daemon keys move to aes256k.
+  healthCheck:
+    muteHealthWarning:
+      AUTH_INSECURE_CLIENT_KEY_TYPE:
+        policy: mute
+      AUTH_INSECURE_KEYS_ALLOWED:
+        policy: mute
+      AUTH_INSECURE_KEYS_CREATABLE:
+        policy: mute
   dataDirHostPath: /var/lib/rook
   skipUpgradeChecks: true  # Required for size=1 pools — ok-to-stop always fails
   continueUpgradeAfterChecksEvenIfNotHealthy: true
-  
+
+  # The mons keep their store under dataDirHostPath, on the node's root disk
+  # next to the container images. Ceph warns (MON_DISK_LOW) below 30% free,
+  # but the kubelet only garbage-collects images above 85% used, so a node
+  # that has pulled a few upgrades trips the warning with room to spare.
+  # Warn only once image GC no longer keeps up (critical stays at 5%).
+  cephConfig:
+    mon:
+      mon_data_avail_warn: "10"
+
   mon:
     count: 3  # Quorum requires odd number; 2 workers + allowMultiplePerNode
     allowMultiplePerNode: true  # Needed with only 2 worker nodes
@@ -116,4 +157,3 @@ spec:
   disruptionManagement:
     managePodBudgets: true
     osdMaintenanceTimeout: 30
-    pgHealthCheckTimeout: 60

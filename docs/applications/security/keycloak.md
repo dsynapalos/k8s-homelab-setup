@@ -33,6 +33,8 @@ argocd_applications/security/keycloak/
 └── ingress.yaml             # Cilium Ingress with cert-manager TLS
 ```
 
+**Upgrades**: the Deployment uses `strategy: Recreate`. Keycloak minor upgrades migrate the database schema one-way and must not run old and new versions side by side (only patch releases support rolling updates). Back up the CNPG database (`pg_dump`) before a minor upgrade. A cluster deployed before this change needed a one-time `kubectl patch` removing `spec.strategy.rollingUpdate` — Kubernetes rejects switching a live Deployment to `Recreate` otherwise.
+
 ### Sync Wave Ordering
 
 Within the Keycloak Application, ArgoCD sync waves ensure resources are created in the right order:
@@ -136,7 +138,7 @@ Keycloak exposes health endpoints on management port 9000:
 
 | Probe | Path | Purpose |
 |-------|------|---------|
-| Startup | `/health/started` | Waits for Keycloak to finish initializing (up to 5 min) |
+| Startup | `/health/started` | Waits for Keycloak to finish initializing (up to 10 min — room for schema migrations on upgrade) |
 | Readiness | `/health/ready` | Marks Pod as ready to receive traffic |
 | Liveness | `/health/live` | Restarts Pod if Keycloak becomes unresponsive |
 

@@ -37,7 +37,7 @@ Persisted on a PVC from the StatefulSet `volumeClaimTemplates` (`loki-data-loki-
 
 ### Image
 
-Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/grafana/loki:3.6.7`
+Pulled from Harbor cache: `harbor.k8s.local/dockerhub-cache/grafana/loki:3.7.11`
 
 Version pinned in `argocd_applications/monitoring/loki/statefulset.yaml` (not in `.env` — ArgoCD deploys straight from git).
 
@@ -48,9 +48,9 @@ Version pinned in `argocd_applications/monitoring/loki/statefulset.yaml` (not in
 
   | Pipeline | Receiver | Scope | Log Source | Loki Labels |
   |----------|----------|-------|------------|-------------|
-  | `logs` | `filelog` | Node-local | Container log files from `/var/log/pods` | `k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name` |
+  | `logs` | `file_log` | Node-local | Container log files from `/var/log/pods` | `k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name` |
   | `logs/k8s-events` | `k8s_events` | Leader-elected | Kubernetes Events API (scheduling, OOM, scaling) | `k8s.namespace.name`, `k8s.object.kind`, `k8s.object.name` |
-  | `logs/k8s-objects` | `k8sobjects` | Leader-elected | Kubernetes resource changes (pods, deployments, events) | `k8s.namespace.name`, `k8s.resource.name` |
+  | `logs/k8s-objects` | `k8s_objects` | Leader-elected | Kubernetes resource changes (pods, deployments, events) | `k8s.namespace.name`, `k8s.resource.name` |
 
   All pipelines export via `otlp_http` to Loki’s native OTLP endpoint (`/otlp`). Loki automatically maps OTel resource attributes to index labels — no `resource/loki` processor is needed.
 

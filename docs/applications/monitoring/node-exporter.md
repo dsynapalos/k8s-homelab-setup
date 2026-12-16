@@ -27,7 +27,7 @@ volumes:
 - `wifi` — not relevant for VMs
 - `hwmon` — hardware monitoring (handled by DCGM for GPUs)
 
-**Ignored paths**: Docker and kubelet internal mounts are excluded from filesystem metrics to avoid false alerts.
+**Ignored paths**: Docker and kubelet internal mounts are excluded from filesystem metrics to avoid false alerts (`--collector.filesystem.mount-points-exclude`; the older `--collector.filesystem.ignored-mount-points` spelling is deprecated and will be removed in node-exporter 2.0).
 
 **Metrics endpoint**: Port 9100, discovered by Prometheus via service annotation `prometheus.io/scrape: "true"` and EndpointSlice discovery.
 
@@ -74,7 +74,7 @@ kubectl port-forward -n monitoring svc/prometheus 9090:9090
 
 **`node_network_*` only shows `eth0`/veth**: the pod is not using the host network namespace — verify `kubectl get ds node-exporter -n monitoring -o jsonpath='{.spec.template.spec.hostNetwork}'` prints `true`.
 
-**Filesystem metrics showing internal mounts**: Docker and kubelet paths are excluded via `--collector.filesystem.ignored-mount-points`. If you see unexpected mounts, add them to the ignore pattern.
+**Filesystem metrics showing internal mounts**: Docker and kubelet paths are excluded via `--collector.filesystem.mount-points-exclude`. If you see unexpected mounts, add them to the ignore pattern.
 
 **Metrics missing in Prometheus**: Verify the Service has `prometheus.io/scrape: "true"` annotation and the EndpointSlice discovery job is configured.
 

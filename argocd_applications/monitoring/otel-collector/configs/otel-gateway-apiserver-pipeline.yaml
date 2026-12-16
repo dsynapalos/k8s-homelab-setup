@@ -29,13 +29,17 @@ receivers:
               regex: default;kubernetes;https
 
 processors:
-  batch/apiserver:
-    send_batch_size: 2000
-    send_batch_max_size: 4000
-    timeout: 10s
+  # Replaces the deprecated batch processor: prometheus_remote_write has no
+  # sending_queue, so batching stays in a processor.
+  queue_batch/apiserver:
+    batch:
+      sizer: items
+      min_size: 2000
+      max_size: 4000
+      flush_timeout: 10s
 
 exporters:
-  prometheusremotewrite/apiserver:
+  prometheus_remote_write/apiserver:
     endpoint: "http://thanos-receive.monitoring.svc.cluster.local:19291/api/v1/receive"
     tls:
       insecure: true
@@ -49,5 +53,5 @@ service:
   pipelines:
     metrics/apiserver:
       receivers: [prometheus/apiserver]
-      processors: [batch/apiserver]
-      exporters: [prometheusremotewrite/apiserver]
+      processors: [queue_batch/apiserver]
+      exporters: [prometheus_remote_write/apiserver]

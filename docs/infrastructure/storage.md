@@ -100,20 +100,18 @@ If you don't have external Ceph infrastructure and want a fully self-contained s
 
 **Two-phase deployment** via ArgoCD sync waves:
 
-1. **Operator (wave 1)**: CRDs, RBAC, and the Rook operator Deployment from upstream v1.19.1 manifests
+1. **Operator (wave 1)**: CRDs, RBAC, and the Rook operator Deployment from upstream v1.21.4 manifests
 2. **Cluster (wave 2)**: CephCluster CR, storage pools, and StorageClasses
 
-**Ceph version**: v19.2.3 (Squid stable release)
+**Ceph version**: v20.2.5 (Tentacle stable release), with daemon CephX keys rotated to generation 2 (`security.cephx.daemon`, CVE-2025-30156) — see [Rook Cluster](../applications/storage/rook-cluster.md#how-its-configured)
 
 **Operator configuration patches** (`operator-config-patch.yaml`):
 
 | Setting | Value | Purpose |
 |---------|-------|----------|
-| `CSI_PROVISIONER_REPLICAS` | `"1"` | Single-replica CSI for small clusters |
 | `ROOK_ENABLE_DISCOVERY_DAEMON` | `"false"` | Discovery daemon off — OSDs come from the CephCluster `deviceFilter`, and the `rook-discover` DaemonSet has no role-taint tolerations |
-| `CSI_ENABLE_CEPHFS_SNAPSHOTTER` | `"true"` | Enables CephFS volume snapshots |
-| `CSI_ENABLE_RBD_SNAPSHOTTER` | `"true"` | Enables RBD (block) volume snapshots |
-| `ROOK_CSI_ENABLE_HOST_NETWORK` | `"false"` | Disables host networking for test clusters |
+
+CSI settings (single controller replica, tolerations) live on the ceph-csi-operator `OperatorConfig` (`csi-operator-config-patch.yaml`) since Rook v1.20 — see [Rook Operator](../applications/storage/rook-operator.md#how-its-configured). Upgrade Rook one minor version at a time.
 
 Operator sync policy: `prune: false` (never auto-delete operator), `selfHeal: true`.
 
@@ -199,6 +197,7 @@ kubectl exec -n rook-ceph deploy/rook-ceph-tools -- ceph status
 
 **Expected warnings** (normal for homelab):
 - `MON_CLOCK_SKEW` — minor clock drift between nodes (resolve with NTP if persistent)
+- `AUTH_INSECURE_CLIENT_KEY_TYPE`, `AUTH_INSECURE_KEYS_ALLOWED`, `AUTH_INSECURE_KEYS_CREATABLE`, `AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE` — after the CVE-2025-30156 daemon key rotation, the CSI (`client.csi-*`) and `rbd-mirror-peer` keys deliberately stay on the `aes` key type, because `aes256k` kernel mounts need Linux 7.0+. ArgoCD therefore shows `rook-ceph-cluster` as **Degraded** (it maps `HEALTH_WARN` to Degraded). Expected; mute them if the noise bothers you: `ceph health mute AUTH_INSECURE_CLIENT_KEY_TYPE` (and the other three codes)
 
 ### Cleanup for Re-provisioning
 

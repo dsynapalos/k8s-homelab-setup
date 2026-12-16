@@ -154,17 +154,20 @@ Prepares the OS (via included `setup_os` role) and initializes the Kubernetes co
 **OS preparation** (`setup_os`):
 - Disables swap, enables IP forwarding, reduces `net.ipv4.tcp_syn_retries` to 3 (faster mirror fallback during bootstrap)
 - Installs CRI-O (container runtime) and kubeadm/kubelet (Kubernetes), both version-pinned
+- `CRIO_VERSION` should match the Kubernetes minor (`K8S_VERSION`). When it changes, the old CRI-O repository line is removed; on a joined node the held `cri-o` package is then upgraded by `upgrade_kubernetes` (below), not here: on its first start, a new CRI-O minor removes every container of the node
 - Runs the full `apt dist-upgrade` only on first provisioning (marker `/var/lib/homelab/initial-upgrade-done`)
 - Configures UFW firewall rules for Kubernetes ports, Cilium VXLAN/WireGuard, node-exporter (9100), and node ports
 - Optionally loads Ceph kernel module (`ENABLE_CEPH`) or installs NVIDIA drivers (`ENABLE_CUDA=true` and `compute: cuda` nodes)
 
 **Cluster initialization**:
-- Optionally deploys kube-vip static pods for API server HA (only on new clusters when `K8S_VIP` is set — guarded by checking `admin.conf` on the primary control plane). The primary control plane mounts `super-admin.conf` (has `system:masters` in the client cert, works without RBAC during init); secondary control planes mount `admin.conf` (ClusterRoleBinding exists by the time they join). An explicit `vip_kubeconfig` env var points kube-vip at the mounted kubeconfig since static pods don't have service accounts.
+- Optionally deploys kube-vip static pods for API server HA (only on new clusters when `K8S_VIP` is set — guarded by checking `admin.conf` on the primary control plane). The primary control plane mounts `super-admin.conf` (has `system:masters` in the client cert, works without RBAC during init); secondary control planes mount `admin.conf` (ClusterRoleBinding exists by the time they join). Either file is mounted at `/etc/kubernetes/admin.conf`, kube-vip's default kubeconfig, since static pods don't have service accounts. On an existing cluster, nodes that already run kube-vip get their manifest re-rendered (e.g. after a `KUBE_VIP_VERSION` bump) one control plane at a time: the role waits for the new kube-vip pod to be ready and the VIP to answer before moving to the next node. kube-vip is never added to a cluster that was initialized without it.
 - Runs `kubeadm init --skip-phases=addon/kube-proxy --control-plane-endpoint=<VIP>:6443 --upload-certs --ignore-preflight-errors=NumCPU` on the primary control plane (falls back to control-1 IP if no VIP is configured)
 - Secondary control planes join via `kubeadm join --control-plane --ignore-preflight-errors=NumCPU` using a certificate key from the primary — the cert upload and join token are only created when the node has no `admin.conf` yet, and run with `no_log`
 - Fetches the admin kubeconfig to `/etc/kubernetes/new_cluster_admin.conf` on localhost (used explicitly by every role) and copies it to `~/.kube/config` (mode `0600`, a different existing file is kept as a timestamped backup)
 - Waits for the node to report Ready
 - Applies declarative node labels and taints from inventory (removes stale labels/taints, adds missing ones)
+
+**Node maintenance** (`upgrade_kubernetes`, running cluster with a new `K8S_VERSION` and/or `CRIO_VERSION`): before `setup_os`, every node checks that `K8S_VERSION` is the next minor of its kubelet (kubeadm cannot skip minors or downgrade) and fails otherwise. After the kubeadm bootstrap tasks, `k8s-control-1` upgrades kubeadm to the latest patch and runs `kubeadm upgrade apply`. Then, one control plane at a time: cordon, `kubeadm upgrade node` (secondaries), install the new kubelet and CRI-O with service (re)starts suppressed (`/usr/sbin/policy-rc.d`, a runtime mask of `crio.service`, `NEEDRESTART_SUSPEND`), on a node running a Ceph mon or OSD move the pods with Ceph volumes to other nodes and wait until their volumes are detached, reboot, wait until the node is Ready on the new versions, uncordon, and give the node's pods up to 10 minutes to become ready before the next node. The reboot replaces CRI-O's own container wipe, which deadlocks on nodes running Ceph daemons next to pods with RBD volumes; moving those pods first keeps the shutdown from unmounting RBD volumes after the node's own mons and OSDs have stopped. The polling waits use `kubectl --request-timeout`, because the Kubernetes Python client can wait forever on a request sent just before the VIP moves. The kubelets only move once the control plane version in `kubeadm-config` has reached `K8S_VERSION`, and workers only once every control-plane kubelet runs it. A node cordoned by an interrupted run is uncordoned by the next run. Workers follow the same per-node steps in Phase 4. See [Configuration — Kubernetes Version and Upgrades](../infrastructure/configuration.md#kubernetes-version-and-upgrades).
 
 Idempotent via `creates: /etc/kubernetes/admin.conf` — re-running skips the init if the cluster already exists. kube-vip deployment is guarded with `delegate_to: k8s-control-1` + `run_once: true` to ensure all nodes check the primary's state.
 
@@ -174,6 +177,7 @@ Idempotent via `creates: /etc/kubernetes/admin.conf` — re-running skips the in
 
 Same OS preparation as the control plane, then joins each worker to the cluster:
 
+- On a running cluster with a new `K8S_VERSION` and/or `CRIO_VERSION`, maintains each worker in turn (cordon, `kubeadm upgrade node`, new kubelet and CRI-O, move the pods with Ceph volumes off Ceph mon/OSD nodes, reboot, wait for Ready, uncordon) once every control plane is upgraded (see Phase 3)
 - Skips the join entirely when `/etc/kubernetes/kubelet.conf` exists; otherwise generates a join token from the control plane (`kubeadm token create --print-join-command`, `no_log`)
 - Runs the join command on each worker with `--ignore-preflight-errors=NumCPU`
 - Waits for the node to report Ready
@@ -204,6 +208,7 @@ Distributes the root CA and configures CRI-O registry mirrors on all cluster nod
   - `quay.io` → `harbor.k8s.local/quay-cache`
   - `registry.k8s.io` → `harbor.k8s.local/k8s-registry-cache`
   - `nvcr.io` → `harbor.k8s.local/nvcr-cache`
+  - **No mirror** (longest prefix wins, pulled straight from upstream) for Harbor's own images and the storage stack Harbor's volumes depend on: `docker.io/goharbor`, `docker.io/rook`, `quay.io/ceph`, `quay.io/cephcsi`, `registry.k8s.io/sig-storage`. Pulling these through Harbor could deadlock when Harbor or Ceph restarts (see [Harbor — CRI-O Registry Mirrors](../applications/infrastructure/harbor.md#cri-o-registry-mirrors))
 - Writes a CRI-O drop-in (`/etc/crio/crio.conf.d/10-pull-timeouts.conf`) setting `pull_progress_timeout = "2m"` — cancels stalled image pulls that make no progress for 2 minutes, preventing indefinite hangs when Harbor mirrors are unreachable during initial bootstrap
 - Restarts CRI-O only when the CA, mirror config (written or removed), or pull timeout config actually changes
 
@@ -227,7 +232,7 @@ Deploys Cilium CNI via Helm with full kube-proxy replacement:
 - Creates per-node `CiliumL2AnnouncementPolicy` on worker nodes (ARP/NDP for LoadBalancer IPs)
 - Patches CoreDNS with a `*.k8s.local` rewrite rule to resolve Ingress hostnames to the Cilium Ingress ClusterIP internally (enables OIDC backchannel calls without separate internal URLs)
 - Creates the Hubble UI Ingress (both modes)
-- When the Cilium release changed: restarts CRI-O on every node and restarts all non-hostNetwork pods to pick up Cilium networking
+- When Cilium was installed for the first time (no release existed before): restarts CRI-O on every node and restarts all non-hostNetwork pods to pick up Cilium networking. Upgrades leave running pods alone
 
 **Bootstrap timing**: During first boot, Harbor mirrors are unreachable (CoreDNS needs Cilium, Cilium needs images). Two OS-level tunings prevent this from stalling the install:
 - `net.ipv4.tcp_syn_retries=3` (set in `setup_os`) — TCP connections to unreachable mirrors fail in ~15s instead of ~130s, so CRI-O falls back to upstream registries quickly
@@ -237,11 +242,11 @@ Deploys Cilium CNI via Helm with full kube-proxy replacement:
 
 **Hosts**: `k8s-control` · **Role**: `bootstrap_istio_ambient` · **Condition**: `ENABLE_ISTIO=true`
 
-Installs the sidecar-less Istio Ambient service mesh via four Helm charts, pulled from the OCI registry `oci://gcr.io/istio-release/charts` (the legacy `istio-release.storage.googleapis.com/charts` HTTP repo now returns 403; the role removes a stale `istio` repo entry from earlier runs):
+Installs the sidecar-less Istio Ambient service mesh via four Helm charts, pulled from the official repository `https://blob.istio.io/istio-release/charts` (the older `istio-release.storage.googleapis.com/charts` repo and `oci://gcr.io/istio-release/charts` no longer serve anonymous requests; the role force-updates any stale `istio` repo entry):
 
 1. **istio-base**: CRDs and foundational resources
-2. **istio-cni**: CNI plugin with `profile: ambient` for transparent traffic redirection. Tolerates `role` and `control-plane` taints (DaemonSet, must run on all nodes).
-3. **istiod**: Control plane with `PILOT_ENABLE_AMBIENT_CONTROLLERS=true` and multi-cluster identity config. Tolerates `role=infra:NoSchedule` (schedules on infra nodes).
+2. **istiod**: Control plane (`profile: ambient`, one replica) with multi-cluster identity config. Tolerates `role=infra:NoSchedule` (schedules on infra nodes). The role waits for its rollout before the next chart.
+3. **istio-cni**: CNI plugin with `profile: ambient` for transparent traffic redirection. Tolerates `role` and `control-plane` taints (DaemonSet, must run on all nodes). Installed after istiod: CNI and ztunnel are only supported with an istiod of the same or a newer minor.
 4. **ztunnel**: Per-node L4 proxy DaemonSet with matching mesh identity settings. Tolerates `role` and `control-plane` taints (must run on all nodes).
 
 Includes post-install verification whenever an Istio Helm release changed: waits for istiod to be Available, then for the `istio-cni-node` and `ztunnel` DaemonSets to be scheduled and ready on every node (uses `kubernetes.core.k8s_info`; no `jq` needed).
@@ -283,6 +288,7 @@ Installs the Sveltos orchestration layer to replace the app-of-apps sync wave pa
 - Installs Sveltos via Helm chart (`projectsveltos/projectsveltos`) into `projectsveltos` namespace with `role=infra:NoSchedule` toleration
 - Waits for the `addon-controller` Deployment to become Available
 - Labels the management cluster (`SveltosCluster/mgmt`) with `cluster: homelab`
+- Replaces the registration's short-lived token in `mgmt/mgmt-sveltos-kubeconfig` with a non-expiring service-account token and turns off Sveltos' hourly token renewal (`tokenRequestRenewalOption`), which would otherwise overwrite it (and expire while the cluster is powered off). The addon-controller and sc-manager are restarted only when the kubeconfig actually changed
 - Creates ConfigMaps from each Application CR file in `argocd_applications/cluster-apps/infra/` and `platform/`
 - Applies all ClusterProfile manifests from `sveltos_profiles/`
 

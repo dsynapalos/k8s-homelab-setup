@@ -105,7 +105,7 @@ The cross-namespace RBAC allowing the `harbor-bootstrap` ServiceAccount to read 
 
 ### CronJob Specification
 
-- **Image**: `python:3.12-alpine` (from Harbor proxy cache)
+- **Image**: `python:3.15-alpine3.25` (from Harbor proxy cache)
 - **ServiceAccount**: `harbor-bootstrap` (shared with artifact indexer and bootstrap Job)
 - **Secrets**: `harbor-admin-password` (env var), `matrix-bot` (read via K8s API at runtime)
 - **CA trust**: `homelab-ca-bundle` ConfigMap mounted at `/etc/ssl/certs/homelab/`
