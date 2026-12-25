@@ -162,7 +162,7 @@ Keycloak exposes health endpoints on management port 9000:
 
 ### OIDC Client Integration
 
-OIDC clients are declared in `homelab-realm.json` and imported automatically with the realm. Their `secret` fields are placeholders (`"secret": "${GRAFANA_OIDC_CLIENT_SECRET}"` etc.) that Keycloak resolves from the container environment during `--import-realm`, so the generated values never appear in git. All five clients are pre-configured:
+OIDC clients are declared in `homelab-realm.json` and imported automatically with the realm. Their `secret` fields are placeholders (`"secret": "${GRAFANA_OIDC_CLIENT_SECRET}"` etc.) that Keycloak resolves from the container environment during `--import-realm`, so the generated values never appear in git. All six clients are pre-configured:
 
 | Client | Realm | Protocol Mappers | Role Mapping |
 |--------|-------|------------------|--------------|
@@ -171,6 +171,7 @@ OIDC clients are declared in `homelab-realm.json` and imported automatically wit
 | `synapse` | homelab | `roles` (realm roles → `roles` claim) | Authentication only (no role mapping — bot user created via admin API) |
 | `harbor` | homelab | `realm-roles` (realm roles → `roles` claim) | `cluster-admins` → Harbor admin (via `oidc_admin_group`), others → standard user |
 | `oauth2-proxy` | homelab | `audience` (adds `oauth2-proxy` to `aud`), plus the `basic` scope for `sub` | Login for Hubble, Jaeger, Loki and Thanos Query: any realm role (`cluster-reviewers` and up), see [oauth2-proxy](oauth2-proxy.md) |
+| `argo-workflows` | homelab | `realm-roles` (realm roles → `roles` claim) | `cluster-admins` → manage jobs, `cluster-users` → view, others refused |
 
 **Grafana** reads the `roles` claim via `GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH` (JMESPath expression) to map Keycloak roles to Grafana org roles. Configuration is in env vars in the Grafana Deployment.
 

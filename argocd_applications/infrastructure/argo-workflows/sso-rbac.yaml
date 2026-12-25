@@ -1,0 +1,85 @@
+# Web UI logins act as one of these ServiceAccounts, chosen by the user's
+# Keycloak realm roles (cluster-admins includes cluster-users, so the higher
+# precedence wins). cluster-reviewers alone match no rule and are refused.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ui-admin
+  annotations:
+    workflows.argoproj.io/rbac-rule: "'cluster-admins' in groups"
+    workflows.argoproj.io/rbac-rule-precedence: "10"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ui-admin.service-account-token
+  annotations:
+    kubernetes.io/service-account.name: ui-admin
+type: kubernetes.io/service-account-token
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ui-viewer
+  annotations:
+    workflows.argoproj.io/rbac-rule: "'cluster-users' in groups"
+    workflows.argoproj.io/rbac-rule-precedence: "1"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ui-viewer.service-account-token
+  annotations:
+    kubernetes.io/service-account.name: ui-viewer
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: argo-workflows-ui-logs
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: argo-workflows-ui-admin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: argo-workflows-admin
+subjects:
+  - kind: ServiceAccount
+    name: ui-admin
+    namespace: argo-workflows
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: argo-workflows-ui-viewer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: argo-workflows-view
+subjects:
+  - kind: ServiceAccount
+    name: ui-viewer
+    namespace: argo-workflows
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: argo-workflows-ui-logs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: argo-workflows-ui-logs
+subjects:
+  - kind: ServiceAccount
+    name: ui-admin
+    namespace: argo-workflows
+  - kind: ServiceAccount
+    name: ui-viewer
+    namespace: argo-workflows

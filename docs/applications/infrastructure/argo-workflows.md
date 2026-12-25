@@ -12,10 +12,11 @@ Lets projects outside the cluster start jobs without `kubectl` or cluster creden
 
 Helm chart 2.0.23 (v4.1.8), inline values in `argocd_applications/cluster-apps/platform/argo-workflows.yaml`, namespace `argo-workflows`, platform nodes.
 
-- **Login**: `authModes: [client]`. A request has exactly the rights of the ServiceAccount token it carries. The web UI login takes the same token, as `Bearer <token>`. There is no Keycloak login: the API and UI share one address, and API clients cannot follow a login page.
+- **Login**: people sign in through Keycloak (client `argo-workflows`): `cluster-admins` manage jobs (ServiceAccount `ui-admin`), `cluster-users` only watch (`ui-viewer`), `cluster-reviewers` alone are refused. API clients send a ServiceAccount's bearer token instead; the UI also accepts that token, as `Bearer <token>`. A request has exactly the rights of its ServiceAccount.
+- **Secrets**: `sso.rbac.secretWhitelist` limits which Secrets the server itself may read. A new UI ServiceAccount needs its token Secret on that list.
 - **Restriction**: `templateReferencing: Strict`. Only WorkflowTemplates stored in the cluster run; submissions can set arguments, not pods.
 - **CRDs**: the minimal set (`crds.full: false`); the full one is applied by a hook Job.
-- **Workspaces** bring their own ServiceAccounts, RBAC, templates and artifact repository.
+- **Workspaces** bring their own ServiceAccounts, RBAC, templates and artifact repository, including a Role that lets the UI accounts read stored logs.
 
 ### Using the API
 

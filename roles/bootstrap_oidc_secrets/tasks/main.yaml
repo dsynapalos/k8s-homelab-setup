@@ -3,7 +3,8 @@
 #
 # Generates, once, the credentials that used to be committed in plaintext:
 #   - Keycloak bootstrap admin password
-#   - OIDC client secrets for grafana, argocd, synapse, harbor and oauth2-proxy
+#   - OIDC client secrets for grafana, argocd, synapse, harbor, oauth2-proxy and
+#     argo-workflows
 #   - Grafana local admin password
 #   - the oauth2-proxy cookie secret
 # and pre-creates the Secrets every consumer reads, before ArgoCD (or Sveltos)
@@ -27,6 +28,7 @@
     - monitoring
     - harbor
     - argocd
+    - argo-workflows
 
 - name: Read existing credential Secrets
   kubernetes.core.k8s_info:
@@ -54,7 +56,8 @@
           'ARGOCD_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
           'SYNAPSE_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
           'HARBOR_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
-          'OAUTH2_PROXY_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode}
+          'OAUTH2_PROXY_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode,
+          'ARGO_WORKFLOWS_OIDC_CLIENT_SECRET': lookup('password', '/dev/null length=40 chars=ascii_letters,digits') | b64encode}
          | combine(existing_credentials.results[0].resources[0].data
                    if existing_credentials.results[0].resources | length > 0 else {}) }}
     _keycloak_admin_data: >-
@@ -203,5 +206,21 @@
       data:
         client-secret: "{{ _oidc_clients_data.OAUTH2_PROXY_OIDC_CLIENT_SECRET }}"
         cookie-secret: "{{ _oauth2_proxy_cookie_secret }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  no_log: true
+
+- name: Create Argo Workflows OIDC client secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: argo-workflows-oidc
+        namespace: argo-workflows
+      type: Opaque
+      data:
+        client-id: "{{ 'argo-workflows' | b64encode }}"
+        client-secret: "{{ _oidc_clients_data.ARGO_WORKFLOWS_OIDC_CLIENT_SECRET }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
   no_log: true

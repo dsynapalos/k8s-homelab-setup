@@ -7,58 +7,89 @@ metadata:
     category: infrastructure
 spec:
   project: homelab
-  source:
-    repoURL: https://argoproj.github.io/argo-helm
-    chart: argo-workflows
-    targetRevision: 2.0.23  # Argo Workflows v4.1.8
-    helm:
-      releaseName: argo-workflows
-      valuesObject:
-        crds:
-          # The full CRDs need a hook Job that applies them from inside the
-          # cluster; the minimal ones are plain manifests ArgoCD can manage.
-          full: false
-        workflow:
-          rbac:
-            create: false  # each workspace brings its own (workloads/trader)
-        controller:
-          # Only run what a WorkflowTemplate defines; API clients cannot
-          # submit pods of their own design.
-          workflowRestrictions:
-            templateReferencing: Strict
-          resources:
-            requests: {cpu: 10m, memory: 128Mi}
-            limits: {memory: 512Mi}
-          nodeSelector: &platform
-            role: platform
-          tolerations: &tolerations
-            - key: role
-              operator: Equal
-              value: platform
-              effect: NoSchedule
-        executor:
-          resources:
-            requests: {cpu: 10m, memory: 64Mi}
-            limits: {memory: 256Mi}
-        server:
-          # Every request carries the bearer token of a ServiceAccount and has
-          # exactly its rights; the web UI's login page takes the same token.
-          authModes: [client]
-          resources:
-            requests: {cpu: 10m, memory: 128Mi}
-            limits: {memory: 512Mi}
-          nodeSelector: *platform
-          tolerations: *tolerations
-          ingress:
-            enabled: true
-            ingressClassName: cilium
-            annotations:
-              cert-manager.io/cluster-issuer: homelab-ca-issuer
-              ingress.cilium.io/force-https: "enabled"
-            hosts: [workflows.k8s.local]
-            tls:
-              - secretName: argo-workflows-tls
-                hosts: [workflows.k8s.local]
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-workflows
+      targetRevision: 2.0.23  # Argo Workflows v4.1.8
+      helm:
+        releaseName: argo-workflows
+        valuesObject:
+          crds:
+            # The full CRDs need a hook Job that applies them from inside the
+            # cluster; the minimal ones are plain manifests ArgoCD can manage.
+            full: false
+          workflow:
+            rbac:
+              create: false  # each workspace brings its own (workloads/trader)
+          controller:
+            # Only run what a WorkflowTemplate defines; API clients cannot
+            # submit pods of their own design.
+            workflowRestrictions:
+              templateReferencing: Strict
+            resources:
+              requests: {cpu: 10m, memory: 128Mi}
+              limits: {memory: 512Mi}
+            nodeSelector: &platform
+              role: platform
+            tolerations: &tolerations
+              - key: role
+                operator: Equal
+                value: platform
+                effect: NoSchedule
+          executor:
+            resources:
+              requests: {cpu: 10m, memory: 64Mi}
+              limits: {memory: 256Mi}
+          server:
+            # client: API requests carry a ServiceAccount's bearer token.
+            # sso: people sign in to the web UI through Keycloak; their realm
+            # role picks a ServiceAccount (infrastructure/argo-workflows).
+            # Either way the request has exactly that ServiceAccount's rights.
+            authModes: [client, sso]
+            sso:
+              enabled: true
+              issuer: https://keycloak.k8s.local/realms/homelab
+              clientId: {name: argo-workflows-oidc, key: client-id}
+              clientSecret: {name: argo-workflows-oidc, key: client-secret}
+              redirectUrl: https://workflows.k8s.local/oauth2/callback
+              scopes: [openid, profile, email, roles]
+              customGroupClaimName: roles
+              rbac:
+                enabled: true
+                # The only Secrets the server may read (default: all)
+                secretWhitelist:
+                  - argo-workflows-oidc
+                  - ui-admin.service-account-token
+                  - ui-viewer.service-account-token
+            extraEnv:
+              - name: SSL_CERT_FILE  # Keycloak's certificate is from the homelab CA
+                value: /etc/ssl/certs/homelab/ca-certificates.crt
+            volumes:
+              - name: homelab-ca
+                configMap:
+                  name: homelab-ca-bundle
+            volumeMounts:
+              - name: homelab-ca
+                mountPath: /etc/ssl/certs/homelab
+                readOnly: true
+            resources:
+              requests: {cpu: 10m, memory: 128Mi}
+              limits: {memory: 512Mi}
+            nodeSelector: *platform
+            tolerations: *tolerations
+            ingress:
+              enabled: true
+              ingressClassName: cilium
+              annotations:
+                cert-manager.io/cluster-issuer: homelab-ca-issuer
+                ingress.cilium.io/force-https: "enabled"
+              hosts: [workflows.k8s.local]
+              tls:
+                - secretName: argo-workflows-tls
+                  hosts: [workflows.k8s.local]
+    - repoURL: "git@gitlab.com:dsynapalos/cluster-setup.git"
+      targetRevision: main
+      path: argocd_applications/infrastructure/argo-workflows
   destination:
     server: https://kubernetes.default.svc
     namespace: argo-workflows

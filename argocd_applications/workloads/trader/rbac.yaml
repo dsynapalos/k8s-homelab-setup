@@ -80,3 +80,35 @@ subjects:
   - kind: ServiceAccount
     name: trader-api
     namespace: trader
+---
+# Stored logs and results in the web UI: read with the signed-in user's
+# ServiceAccount (infrastructure/argo-workflows)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ui-artifacts
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["trader-bucket"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["artifact-repositories"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ui-artifacts
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ui-artifacts
+subjects:
+  - kind: ServiceAccount
+    name: ui-admin
+    namespace: argo-workflows
+  - kind: ServiceAccount
+    name: ui-viewer
+    namespace: argo-workflows

@@ -179,7 +179,7 @@ Full variable reference: [`docs/infrastructure/configuration.md`](docs/infrastru
 │   ├── cluster-apps/                ← App-of-app-of-apps hierarchy (infra + platform tiers)
 │   ├── monitoring/                  ← Prometheus, Grafana, Thanos, Alertmanager, OTel, Loki, Jaeger, Matrix, etc.
 │   ├── security/                    ← cert-manager, trust-manager, Keycloak, ArgoCD OIDC
-│   ├── infrastructure/              ← Harbor container registry, Dragonfly P2P cache (Argo Workflows: chart only, values in cluster-apps)
+│   ├── infrastructure/              ← Harbor container registry, Dragonfly P2P cache, Argo Workflows (job API)
 │   ├── workloads/                   ← Workspaces of other projects (trader)
 │   └── storage/                     ← CloudNativePG, Rook operator + cluster
 ├── sveltos_profiles/                ← Sveltos ClusterProfile manifests
