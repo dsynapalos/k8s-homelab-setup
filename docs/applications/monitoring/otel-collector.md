@@ -79,7 +79,7 @@ The two-tier architecture separates concerns: node agents handle local collectio
 
 ### Workloads
 
-**Node Agent DaemonSet** (`otel-collector-local`): One pod per node (`otel/opentelemetry-collector-contrib:0.167.0`) in the `monitoring` namespace. Uses `tolerations: [operator: Exists]` to run on all nodes including control-plane and tainted infra/platform nodes. Exposes OTLP gRPC (4317), OTLP HTTP (4318), and internal metrics (8888).
+**Node Agent DaemonSet** (`otel-collector-local`): One pod per node (`otel/opentelemetry-collector-contrib:0.167.0`) in the `monitoring` namespace. Uses `tolerations: [operator: Exists]` to run on all nodes including control-plane and tainted infra/platform nodes. Exposes OTLP gRPC (4317), OTLP HTTP (4318), and internal metrics (8888). It has `priorityClassName: system-node-critical`, so it can displace a movable pod when a node's memory is fully reserved instead of staying Pending.
 
 **Platform Gateway DaemonSet** (`otel-collector-cluster`): Runs only on platform-tainted nodes via `nodeSelector: node-role.kubernetes.io/role: platform` and `tolerations: role=platform:NoSchedule`. Same image. Exposes the same ports. Receives OTLP from node agents and runs cluster-scoped receivers.
 

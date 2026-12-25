@@ -17,6 +17,9 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8888"
     spec:
+      # One pod per node, tied to it: without priority it stays Pending when
+      # movable pods have already reserved the node's memory.
+      priorityClassName: system-node-critical
       serviceAccountName: otel-collector
       tolerations:
       - operator: Exists

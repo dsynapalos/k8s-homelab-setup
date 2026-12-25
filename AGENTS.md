@@ -9,8 +9,8 @@
 
 Homelab Kubernetes cluster automation — Python entry points drive Ansible Runner to provision VMs on Proxmox, initialize a kubeadm cluster with Cilium CNI, and deploy applications via ArgoCD GitOps. See [`README.md`](README.md) for the component summary and quick start.
 
-- **Purpose**: Homelab/learning project — single Proxmox host, one control plane, single-replica components, relaxed security
-- **Nodes**: `k8s-control-1`, two infra workers (`k8s-node-1`, `k8s-node-3`: Rook-Ceph's two replicas need two hosts) and one platform worker (`k8s-node-2`). A second control plane adds no availability (etcd quorum needs both); HA needs three
+- **Purpose**: Homelab/learning project — two Proxmox hosts, single-replica components, relaxed security
+- **Nodes**: six VMs, three per Proxmox host. Host 1: `k8s-control-1`, `k8s-node-1` (infra), `k8s-node-2` (platform, GPU). Host 2: `k8s-control-2`, `k8s-node-3` (infra), `k8s-node-4` (platform). Two control planes are not HA (etcd quorum needs both); HA needs three
 - **Stack**: Python + Ansible Runner + kubeadm + CRI-O + Cilium + ArgoCD
 - **Storage**: Rook-Ceph (required)
 - **Optional layers**: Istio Ambient, external CephFS CSI, NVIDIA GPU passthrough, Dragonfly P2P, Sveltos orchestration

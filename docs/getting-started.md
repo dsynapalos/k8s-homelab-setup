@@ -82,16 +82,24 @@ K8S_CONTROL_1_CPU=2
 K8S_NODE_1_MEM_MB=8192              # Infra worker (Rook OSD host)
 K8S_NODE_1_DISK_GB=64
 K8S_NODE_1_CPU=4
-K8S_NODE_2_IP=192.168.1.13          # Platform worker (all platform apps)
+K8S_NODE_2_IP=192.168.1.13          # Platform worker (the GPU node with ENABLE_CUDA=true)
 K8S_NODE_2_MEM_MB=16384
 K8S_NODE_2_DISK_GB=125
 K8S_NODE_2_CPU=4
 
-# VM resources — node on PROXMOX_NODE_2 (on PROXMOX_NODE_1 when PROXMOX_API_HOST_2 is empty)
+# VM resources — nodes on PROXMOX_NODE_2 (on PROXMOX_NODE_1 when PROXMOX_API_HOST_2 is empty)
+K8S_CONTROL_2_IP=192.168.1.12        # Second control plane
+K8S_CONTROL_2_MEM_MB=4096
+K8S_CONTROL_2_DISK_GB=32
+K8S_CONTROL_2_CPU=2
 K8S_NODE_3_IP=192.168.1.14          # Second infra worker (Rook OSD host)
 K8S_NODE_3_MEM_MB=16384
 K8S_NODE_3_DISK_GB=250
 K8S_NODE_3_CPU=3
+K8S_NODE_4_IP=192.168.1.15          # Second platform worker
+K8S_NODE_4_MEM_MB=16384
+K8S_NODE_4_DISK_GB=125
+K8S_NODE_4_CPU=4
 
 # VM CPU emulation
 VM_CPU_TYPE=host              # 'host' exposes full CPU features (required for Istio); 'kvm64' for baseline x86-64

@@ -10,7 +10,7 @@ Kubernetes metrics (from kubelet/cAdvisor) tell you about containers, but not ab
 
 ## How It's Configured
 
-**Deployment**: DaemonSet (`prom/node-exporter`) that runs on every node in the cluster.
+**Deployment**: DaemonSet (`prom/node-exporter`) that runs on every node in the cluster. `priorityClassName: system-node-critical` lets it displace a movable pod when a node's memory is fully reserved; otherwise it would stay Pending there.
 
 **Manifests**: `kustomization.yaml` (namespace `monitoring`) with `daemonset.yaml` and `service.yaml`.
 

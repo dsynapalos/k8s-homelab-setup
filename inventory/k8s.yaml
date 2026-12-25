@@ -1,9 +1,10 @@
 
-# One control plane, two infra nodes (Rook-Ceph keeps 2 replicas on
-# different hosts) and one platform node: the smallest layout the manifests
-# support. To make the control plane highly available, add two more control
-# planes, not one: etcd needs a majority of its members, so with two members
-# losing either one stops the API, and two are less available than one.
+# Six VMs, three per Proxmox host: cluster_1 runs k8s-control-1, k8s-node-1
+# (infra) and k8s-node-2 (platform, GPU); cluster_2 runs k8s-control-2,
+# k8s-node-3 (infra) and k8s-node-4 (platform). Rook-Ceph's two replicas land on
+# different Proxmox hosts, one infra node each. Two control planes are not HA:
+# etcd needs a majority of its members, so with two, losing either one stops
+# the API. For HA use three control planes.
 proxmox:
   hosts:
     k8s-control-1:
@@ -18,6 +19,19 @@ proxmox:
         proxmox_cluster: cluster_1
       labels:
         role: main-control
+    k8s-control-2:
+      ansible_host: '{{ lookup("env", "K8S_CONTROL_2_IP") }}'
+      vm_provision:
+        cpu: '{{ lookup("env", "K8S_CONTROL_2_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_CONTROL_2_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_CONTROL_2_DISK_GB") }}'
+        ip: '{{ lookup("env", "K8S_CONTROL_2_IP") }}'
+        ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
+        ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
+        # Single-Proxmox mode: falls back to cluster_1 when PROXMOX_API_HOST_2 is empty
+        proxmox_cluster: '{{ "cluster_2" if lookup("env", "PROXMOX_API_HOST_2") else "cluster_1" }}'
+      labels:
+        role: secondary-control
     k8s-node-1:
       ansible_host: '{{ lookup("env", "K8S_NODE_1_IP") }}'
       vm_provision:
@@ -70,6 +84,24 @@ proxmox:
         - key: role
           value: infra
           effect: NoSchedule
+    k8s-node-4:
+      ansible_host: '{{ lookup("env", "K8S_NODE_4_IP") }}'
+      vm_provision:
+        cpu: '{{ lookup("env", "K8S_NODE_4_CPU") }}'
+        memory_mb: '{{ lookup("env", "K8S_NODE_4_MEM_MB") }}'
+        disk_gb: '{{ lookup("env", "K8S_NODE_4_DISK_GB") }}'
+        ip: '{{ lookup("env", "K8S_NODE_4_IP") }}'
+        ssh_user: '{{ lookup("env", "K8S_SSH_USER") }}'
+        ssh_key: '{{ lookup("env", "K8S_SSH_KEY") }}'
+        # Single-Proxmox mode: falls back to cluster_1 when PROXMOX_API_HOST_2 is empty
+        proxmox_cluster: '{{ "cluster_2" if lookup("env", "PROXMOX_API_HOST_2") else "cluster_1" }}'
+      labels:
+        role: platform
+        compute: cpu
+      taints:
+        - key: role
+          value: platform
+          effect: NoSchedule
   vars:
     labels:
       infra: proxmox
@@ -84,6 +116,8 @@ k8s:
       hosts:
         k8s-control-1:
           ansible_host: '{{ lookup("env", "K8S_CONTROL_1_IP") }}'
+        k8s-control-2:
+          ansible_host: '{{ lookup("env", "K8S_CONTROL_2_IP") }}'
     k8s-nodes:
       hosts:
         k8s-node-1:
@@ -92,6 +126,8 @@ k8s:
           ansible_host: '{{ lookup("env", "K8S_NODE_2_IP") }}'
         k8s-node-3:
           ansible_host: '{{ lookup("env", "K8S_NODE_3_IP") }}'
+        k8s-node-4:
+          ansible_host: '{{ lookup("env", "K8S_NODE_4_IP") }}'
   vars:
     K8S_VERSION: '{{ lookup("env", "K8S_VERSION") }}'
     CRIO_VERSION: '{{ lookup("env", "CRIO_VERSION") }}'

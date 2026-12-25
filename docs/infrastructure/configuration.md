@@ -55,9 +55,9 @@ Controls what CPU features are exposed to VMs. Set to `host` to expose the physi
 | `PROXMOX_LOCAL_STORAGE` | Proxmox storage holding ISO images — the autoinstall ISO is uploaded here and attached from here | `local` |
 | `PROXMOX_STORAGE` | Proxmox storage for VM OS disks (if it cannot hold disk images, `create_vm.py` falls back only to `local-lvm`, otherwise fails) | `local-lvm` |
 | `PROXMOX_CA_CERT` | *Optional.* PEM bundle used to verify the Proxmox API's TLS certificate. Build it from each host's CA: `scp root@<host>:/etc/pve/pve-root-ca.pem` (concatenate both files for two hosts). Unset means no verification (the previous behaviour). Preflight fails if the file is missing | `~/.config/cluster-setup/pve-root-ca.pem` |
-| `K8S_<HOST>_IP` / `_CPU` / `_MEM_MB` / `_DISK_GB` | One set per host in `inventory/k8s.yaml` (`CONTROL_1`, `NODE_1` … `NODE_3`) | `K8S_NODE_3_IP=192.168.1.191` |
+| `K8S_<HOST>_IP` / `_CPU` / `_MEM_MB` / `_DISK_GB` | One set per host in `inventory/k8s.yaml` (`CONTROL_1`, `CONTROL_2`, `NODE_1` … `NODE_4`) | `K8S_NODE_3_IP=192.168.1.191` |
 
-**Sizing**: every worker spends about 1.5 GB on the OS and the DaemonSets (Cilium, Envoy, ztunnel, the Ceph CSI plugins, node-exporter, the OTel agent). The platform node runs every platform app: about 5 GB of memory requests, with Thanos Receive alone allowed 4 GiB, so give it at least 9 GB. The infra nodes need 9–10 GB: the Ceph OSD requests 2 GiB and the node with the mons 1.5 GiB more.
+**Sizing**: every worker spends about 1.5 GB on the OS and the DaemonSets (Cilium, Envoy, ztunnel, the Ceph CSI plugins, node-exporter, the OTel agent). The platform apps request about 5 GB of memory in total, with Thanos Receive alone allowed 4 GiB; the two platform nodes share them, so 9–10 GB each leaves room for one node to run them all. The infra nodes need 9–10 GB with one Ceph OSD (2 GiB requested, 4 GiB limit) and about 2 GB more per extra OSD; the node with the mons needs 1.5 GiB more. An infra node gets one OSD per spare disk of its Proxmox host.
 
 ### Removing a Node
 
@@ -221,6 +221,15 @@ Passes a physical GPU from the Proxmox host through to a worker VM, installs NVI
 ### Setup
 
 1. Enable IOMMU on the Proxmox host and bind the GPU to the `vfio-pci` driver
+   (GRUB, Intel CPU; the IDs come from `lspci -nn -s 01:00`, video and audio function):
+   ```bash
+   # In /etc/default/grub: GRUB_CMDLINE_LINUX_DEFAULT="quiet intel_iommu=on iommu=pt"
+   printf 'vfio\nvfio_iommu_type1\nvfio_pci\n' > /etc/modules-load.d/vfio.conf
+   printf 'options vfio-pci ids=10de:1c03,10de:10f1 disable_vga=1\nsoftdep nouveau pre: vfio-pci\nsoftdep snd_hda_intel pre: vfio-pci\n' > /etc/modprobe.d/vfio.conf
+   printf 'blacklist nouveau\nblacklist nvidiafb\nblacklist nvidia\n' > /etc/modprobe.d/blacklist-gpu.conf
+   update-grub && update-initramfs -u && reboot
+   lspci -nnk -s 01:00   # after the reboot: "Kernel driver in use: vfio-pci" on both functions
+   ```
 2. Find the PCI address:
    ```bash
    lspci -D | grep -i vga | awk '{print $1}' | cut -d'.' -f1
@@ -496,6 +505,7 @@ Each worker node in `inventory/k8s.yaml` has a `role` label and a matching taint
 | k8s-node-1 | Infra | `role: infra` | `role=infra:NoSchedule` |
 | k8s-node-2 | Platform | `role: platform` | `role=platform:NoSchedule` |
 | k8s-node-3 | Infra | `role: infra` | `role=infra:NoSchedule` |
+| k8s-node-4 | Platform | `role: platform` | `role=platform:NoSchedule` |
 
 Control-plane nodes are already tainted by kubeadm with `node-role.kubernetes.io/control-plane:NoSchedule`.
 
