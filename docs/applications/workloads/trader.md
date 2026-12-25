@@ -27,10 +27,10 @@ The API itself is [Argo Workflows](../infrastructure/argo-workflows.md).
 | | `cpu-job` | `gpu-job` | `build-image` |
 |---|---|---|---|
 | Parameters | `image`, `command`, `tasks`, `memory-mib`, `input`, `input-path`, `data` | the same without `tasks` and `memory-mib` | `name`, `input` |
-| Task size | 0.75 CPU, limit 1.5 GiB (`memory-mib`, at most 6 GiB), half of it reserved | 0.5 CPU reserved (it starts next to a CPU task), 4 GiB (limit 6 GiB), 1 GPU | 0.5 CPU, 1 GiB (limit 6 GiB) |
+| Task size | 0.75 CPU, limit 1.5 GiB (`memory-mib`, at most 6 GiB), all of it reserved | 0.5 CPU reserved (it starts next to a CPU task), 4 GiB (limit 6 GiB), 1 GPU | 0.5 CPU, 1 GiB (limit 6 GiB) |
 | At once (`job-slots`) | 8, if the nodes have room | 1 | 1 |
 
-`memory-mib` is the only size a caller chooses. It reaches `podSpecPatch` through `asInt()` alone, so a crafted value fails instead of changing the pod. CPU tasks reserve half of their memory limit so that more fit; if a node runs short, these low-priority pods are evicted first and retried.
+`memory-mib` is the only size a caller chooses. It reaches `podSpecPatch` through `asInt()` alone, so a crafted value fails instead of changing the pod. CPU tasks reserve their full memory limit. Reserving half was tried on 2026-12-25: six tasks filled `k8s-node-4`, which hung before the kubelet could evict anything.
 
 `build-image` runs [kaniko](https://github.com/osscontainertools/kaniko) without privileges and pushes to the Harbor project `trader` with the push robot (Secret `trader/harbor-push`).
 

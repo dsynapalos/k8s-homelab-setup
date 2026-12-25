@@ -87,11 +87,11 @@ spec:
     retryStrategy:
       limit: 2
       retryPolicy: OnError  # node trouble or eviction; a failing command is not repeated
-    # Reserves half of the limit, so more tasks fit; when a node runs short,
-    # these low-priority pods are evicted first and retried.
+    # Request = limit. Reserving half let six 1700 MiB tasks onto k8s-node-4,
+    # which ran out of memory and hung (2026-12-25): never overcommit here.
     podSpecPatch: |
       {"containers": [{"name": "main", "resources": {
-        "requests": {"memory": "{{=asInt(asInt(workflow.parameters['memory-mib']) / 2)}}Mi"},
+        "requests": {"memory": "{{=asInt(workflow.parameters['memory-mib'])}}Mi"},
         "limits": {"memory": "{{=asInt(workflow.parameters['memory-mib'])}}Mi"}}}]}
     initContainers:
     - name: stage  # files for the task: stage.py
