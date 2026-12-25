@@ -1,13 +1,13 @@
 # The operations offered through the job API (docs/applications/workloads/trader.md).
-# Sizes are fixed on purpose: they decide what fits beside the platform apps,
-# and a size taken from a parameter would need podSpecPatch, which a crafted
-# value could use to change anything else in the pod.
+# Sizes are fixed, except the memory of cpu-job: it reaches podSpecPatch only
+# through asInt(), so a crafted value cannot change anything else in the pod.
+# limits.yaml caps it.
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
 metadata:
   name: cpu-job
   annotations:
-    workflows.argoproj.io/description: Runs a command as one or more parallel tasks of 1 core and 1.5 GiB
+    workflows.argoproj.io/description: Runs a command as one or more parallel tasks of about one core
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   entrypoint: main
@@ -44,8 +44,11 @@ spec:
     parameters:
     - name: image
     - name: command
-    - name: tasks
-      value: "1"
+    - {name: tasks, value: "1"}
+    - {name: memory-mib, value: "1536"}
+    - {name: input, value: ""}  # key of a .tgz in the bucket
+    - {name: input-path, value: /input}  # where the task sees it
+    - {name: data, value: ""}  # keys, one per line; read-only below /data
   templates:
   - name: main
     steps:
@@ -69,8 +72,13 @@ spec:
         optional: true
     volumes:
     - name: results
-      emptyDir:
-        sizeLimit: 5Gi
+      emptyDir: {sizeLimit: 5Gi}
+    - name: input
+      emptyDir: {sizeLimit: 5Gi}
+    - name: code
+      configMap: {name: trader-stage}
+    - name: work  # shared storage (work.yaml): the data cache and /scratch
+      persistentVolumeClaim: {claimName: trader-work}
     synchronization:
       semaphores:
       - configMapKeyRef:
@@ -79,36 +87,61 @@ spec:
     retryStrategy:
       limit: 2
       retryPolicy: OnError  # node trouble or eviction; a failing command is not repeated
+    # Reserves half of the limit, so more tasks fit; when a node runs short,
+    # these low-priority pods are evicted first and retried.
+    podSpecPatch: |
+      {"containers": [{"name": "main", "resources": {
+        "requests": {"memory": "{{=asInt(asInt(workflow.parameters['memory-mib']) / 2)}}Mi"},
+        "limits": {"memory": "{{=asInt(workflow.parameters['memory-mib'])}}Mi"}}}]}
+    initContainers:
+    - name: stage  # files for the task: stage.py
+      image: docker.io/library/python:3.13-alpine
+      command: [python, /code/stage.py]
+      terminationMessagePolicy: FallbackToLogsOnError  # the reason shows in the job's status
+      env:
+      - {name: STAGE_ROOT, value: /stage}
+      - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+      - {name: POD, value: "{{pod.name}}"}
+      - {name: JOB, value: "{{workflow.name}}"}
+      - {name: TASK, value: "{{inputs.parameters.index}}"}
+      - {name: INPUT_KEY, value: "{{workflow.parameters.input}}"}
+      - {name: DATA_KEYS, value: "{{workflow.parameters.data}}"}
+      - {name: CACHE_LIMIT, value: "12000000000"}  # bytes
+      - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
+      envFrom:
+      - secretRef: {name: trader-bucket}
+      - configMapRef: {name: trader-bucket}
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {memory: 512Mi}
+      volumeMounts:
+      - {name: code, mountPath: /code}
+      - {name: input, mountPath: /stage/input}
+      - {name: work, mountPath: /stage/cache, subPath: cache}
+      - {name: work, mountPath: /stage/scratch, subPath: scratch}
     container:
       image: "{{workflow.parameters.image}}"
       command: [sh, -c]
       args: ["{{workflow.parameters.command}}"]
       env:
-      - name: TASK_INDEX
-        value: "{{inputs.parameters.index}}"
-      - name: TASK_COUNT
-        value: "{{workflow.parameters.tasks}}"
-      - name: AWS_ENDPOINT_URL
-        value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc
-      - name: AWS_REGION
-        value: us-east-1
-      - name: OMP_NUM_THREADS
-        value: "1"
-      volumeMounts:
-      - name: results
-        mountPath: /results
+      - {name: TASK_INDEX, value: "{{inputs.parameters.index}}"}
+      - {name: TASK_COUNT, value: "{{workflow.parameters.tasks}}"}
+      - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
+      - {name: AWS_REGION, value: us-east-1}
+      - {name: OMP_NUM_THREADS, value: "1"}
       envFrom:  # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME
-      - secretRef:
-          name: trader-bucket
-      - configMapRef:
-          name: trader-bucket
+      - secretRef: {name: trader-bucket}
+      - configMapRef: {name: trader-bucket}
+      volumeMounts:
+      - {name: results, mountPath: /results}
+      - {name: input, mountPath: "{{workflow.parameters.input-path}}"}
+      - {name: work, mountPath: /data, subPath: "cache/views/{{pod.name}}", readOnly: true}
+      - {name: work, mountPath: /scratch, subPath: "scratch/{{workflow.name}}/{{inputs.parameters.index}}"}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
           drop: [ALL]
-      resources:
-        requests: {cpu: "1", memory: 1536Mi}
-        limits: {memory: 1536Mi}
+      resources: {requests: {cpu: 750m}}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
@@ -139,6 +172,9 @@ spec:
     parameters:
     - name: image
     - name: command
+    - {name: input, value: ""}  # key of a .tgz in the bucket
+    - {name: input-path, value: /input}  # where the task sees it
+    - {name: data, value: ""}  # keys, one per line; read-only below /data
   templates:
   - name: main
     steps:
@@ -162,8 +198,13 @@ spec:
         optional: true
     volumes:
     - name: results
-      emptyDir:
-        sizeLimit: 5Gi
+      emptyDir: {sizeLimit: 5Gi}
+    - name: input
+      emptyDir: {sizeLimit: 5Gi}
+    - name: code
+      configMap: {name: trader-stage}
+    - name: work  # shared storage (work.yaml): the data cache and /scratch
+      persistentVolumeClaim: {claimName: trader-work}
     synchronization:
       semaphores:
       - configMapKeyRef:
@@ -172,31 +213,168 @@ spec:
     retryStrategy:
       limit: 2
       retryPolicy: OnError  # node trouble or eviction; a failing command is not repeated
+    initContainers:
+    - name: stage  # files for the task: stage.py
+      image: docker.io/library/python:3.13-alpine
+      command: [python, /code/stage.py]
+      terminationMessagePolicy: FallbackToLogsOnError  # the reason shows in the job's status
+      env:
+      - {name: STAGE_ROOT, value: /stage}
+      - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+      - {name: POD, value: "{{pod.name}}"}
+      - {name: JOB, value: "{{workflow.name}}"}
+      - {name: TASK, value: "{{inputs.parameters.index}}"}
+      - {name: INPUT_KEY, value: "{{workflow.parameters.input}}"}
+      - {name: DATA_KEYS, value: "{{workflow.parameters.data}}"}
+      - {name: CACHE_LIMIT, value: "12000000000"}  # bytes
+      - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
+      envFrom:
+      - secretRef: {name: trader-bucket}
+      - configMapRef: {name: trader-bucket}
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {memory: 512Mi}
+      volumeMounts:
+      - {name: code, mountPath: /code}
+      - {name: input, mountPath: /stage/input}
+      - {name: work, mountPath: /stage/cache, subPath: cache}
+      - {name: work, mountPath: /stage/scratch, subPath: scratch}
     container:
       image: "{{workflow.parameters.image}}"
       command: [sh, -c]
       args: ["{{workflow.parameters.command}}"]
       env:
-      - name: TASK_INDEX
-        value: "{{inputs.parameters.index}}"
-      - name: TASK_COUNT
-        value: "1"
-      - name: AWS_ENDPOINT_URL
-        value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc
-      - name: AWS_REGION
-        value: us-east-1
-      volumeMounts:
-      - name: results
-        mountPath: /results
+      - {name: TASK_INDEX, value: "{{inputs.parameters.index}}"}
+      - {name: TASK_COUNT, value: "1"}
+      - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
+      - {name: AWS_REGION, value: us-east-1}
       envFrom:  # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME
-      - secretRef:
-          name: trader-bucket
-      - configMapRef:
-          name: trader-bucket
+      - secretRef: {name: trader-bucket}
+      - configMapRef: {name: trader-bucket}
+      volumeMounts:
+      - {name: results, mountPath: /results}
+      - {name: input, mountPath: "{{workflow.parameters.input-path}}"}
+      - {name: work, mountPath: /data, subPath: "cache/views/{{pod.name}}", readOnly: true}
+      - {name: work, mountPath: /scratch, subPath: "scratch/{{workflow.name}}/{{inputs.parameters.index}}"}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
           drop: [ALL]
+      resources: {requests: {cpu: 500m, memory: 4Gi}, limits: {memory: 6Gi, nvidia.com/gpu: "1"}}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: build-image
+  annotations:
+    workflows.argoproj.io/description: Builds a Dockerfile and pushes it to the Harbor project trader
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  entrypoint: main
+  serviceAccountName: trader-job
+  priorityClassName: batch-low
+  activeDeadlineSeconds: 7200
+  ttlStrategy:
+    secondsAfterCompletion: 604800
+  podGC:
+    strategy: OnWorkflowCompletion
+    deleteDelayDuration: 600s
+  tolerations:
+  - key: role
+    operator: Equal
+    value: platform
+    effect: NoSchedule
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: role
+            operator: In
+            values: [platform]
+      # Leave the GPU node's two cores to gpu-job while there is room elsewhere
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+          - key: compute
+            operator: NotIn
+            values: [cuda]
+  arguments:
+    parameters:
+    - name: name  # NAME:TAG inside harbor.k8s.local/trader/
+    - name: input  # key of a .tgz with the Dockerfile at its top
+    - {name: data, value: ""}
+  templates:
+  - name: main
+    steps:
+    - - name: task
+        template: task
+        arguments:
+          parameters:
+          - {name: index, value: "0"}
+  - name: task
+    inputs:
+      parameters:
+      - name: index
+    volumes:
+    - name: input
+      emptyDir: {sizeLimit: 5Gi}
+    - name: code
+      configMap: {name: trader-stage}
+    - name: push
+      secret:
+        secretName: harbor-push  # roles/bootstrap_harbor_secret
+        items: [{key: .dockerconfigjson, path: config.json}]
+    - name: homelab-ca
+      configMap: {name: homelab-ca-bundle}
+    synchronization:
+      semaphores:
+      - configMapKeyRef:
+          name: job-slots
+          key: build
+    retryStrategy:
+      limit: 1
+      retryPolicy: OnError
+    initContainers:
+    - name: stage  # files for the task: stage.py
+      image: docker.io/library/python:3.13-alpine
+      command: [python, /code/stage.py]
+      terminationMessagePolicy: FallbackToLogsOnError  # the reason shows in the job's status
+      env:
+      - {name: STAGE_ROOT, value: /stage}
+      - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+      - {name: POD, value: "{{pod.name}}"}
+      - {name: JOB, value: "{{workflow.name}}"}
+      - {name: TASK, value: "{{inputs.parameters.index}}"}
+      - {name: INPUT_KEY, value: "{{workflow.parameters.input}}"}
+      - {name: DATA_KEYS, value: "{{workflow.parameters.data}}"}
+      - {name: CACHE_LIMIT, value: "12000000000"}  # bytes
+      - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
+      envFrom:
+      - secretRef: {name: trader-bucket}
+      - configMapRef: {name: trader-bucket}
       resources:
-        requests: {cpu: "1", memory: 4Gi}
-        limits: {memory: 6Gi, nvidia.com/gpu: "1"}
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {memory: 512Mi}
+      volumeMounts:
+      - {name: code, mountPath: /code}
+      - {name: input, mountPath: /stage/input}
+    container:
+      # Builds without privileges and without a Docker daemon
+      image: ghcr.io/osscontainertools/kaniko:v1.29.4
+      command: [/kaniko/executor]
+      args:
+      - --context=dir:///workspace
+      - --destination=harbor.k8s.local/trader/{{workflow.parameters.name}}
+      - --registry-mirror=harbor.k8s.local/dockerhub-cache
+      - --registry-certificate=harbor.k8s.local=/homelab-ca/ca-certificates.crt
+      - --single-snapshot  # one layer for all steps: less memory and time
+      - --compressed-caching=false
+      volumeMounts:
+      - {name: input, mountPath: /workspace}
+      - {name: push, mountPath: /kaniko/.docker}
+      - {name: homelab-ca, mountPath: /homelab-ca}
+      resources:
+        requests: {cpu: 500m, memory: 1Gi}
+        limits: {memory: 6Gi}

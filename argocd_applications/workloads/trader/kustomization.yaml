@@ -7,6 +7,14 @@ resources:
   - namespace.yaml
   - limits.yaml
   - bucket.yaml
+  - work.yaml
   - rbac.yaml
   - artifact-repository.yaml
   - operations.yaml
+
+configMapGenerator:
+  - name: trader-stage
+    files:
+      - stage.py
+    options:
+      disableNameSuffixHash: true  # the operations refer to it by name

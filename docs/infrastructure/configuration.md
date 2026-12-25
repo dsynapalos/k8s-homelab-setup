@@ -57,6 +57,19 @@ Controls what CPU features are exposed to VMs. Set to `host` to expose the physi
 | `PROXMOX_CA_CERT` | *Optional.* PEM bundle used to verify the Proxmox API's TLS certificate. Build it from each host's CA: `scp root@<host>:/etc/pve/pve-root-ca.pem` (concatenate both files for two hosts). Unset means no verification (the previous behaviour). Preflight fails if the file is missing | `~/.config/cluster-setup/pve-root-ca.pem` |
 | `K8S_<HOST>_IP` / `_CPU` / `_MEM_MB` / `_DISK_GB` | One set per host in `inventory/k8s.yaml` (`CONTROL_1`, `CONTROL_2`, `NODE_1` … `NODE_4`) | `K8S_NODE_3_IP=192.168.1.191` |
 
+**Disk size**: `_DISK_GB` applies when a VM is created; `setup-clusters.py` does not resize an existing one. Keep the sum of the VM disks on a host below its `local-lvm` pool: when a thin pool is full, every VM on it stops. A platform node needs about 15 GB free for each large image (PyTorch) it builds or runs. To grow a running VM (never shrink):
+
+```bash
+# on the Proxmox host
+qm resize <VMID> scsi0 100G
+# on the node
+echo 1 | sudo tee /sys/class/block/sda/device/rescan
+sudo growpart /dev/sda 3 && sudo pvresize /dev/sda3
+sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv
+```
+
+Then set the new size in `.env`.
+
 **Sizing**: every worker spends about 1.5 GB on the OS and the DaemonSets (Cilium, Envoy, ztunnel, the Ceph CSI plugins, node-exporter, the OTel agent). The platform apps request about 5 GB of memory in total, with Thanos Receive alone allowed 4 GiB; the two platform nodes share them, so 9–10 GB each leaves room for one node to run them all. The infra nodes need 9–10 GB with one Ceph OSD (2 GiB requested, 4 GiB limit) and about 2 GB more per extra OSD; the node with the mons needs 1.5 GiB more. An infra node gets one OSD per spare disk of its Proxmox host.
 
 ### Removing a Node

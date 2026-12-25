@@ -1,0 +1,14 @@
+# Shared by all tasks: the read-only data cache (/data) and /scratch.
+# stage.py limits the cache and removes a job's scratch folder a week after its
+# last use. On CephFS rather than a node's disk: a retry finds it on any node,
+# and the namespace can keep its "baseline" pod security (no hostPath).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: trader-work
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: rook-cephfs
+  resources:
+    requests:
+      storage: 50Gi

@@ -11,3 +11,9 @@ spec:
   storageClassName: rook-ceph-bucket-retain
   additionalConfig:
     maxSize: 300G
+    # Rules must be sorted by ID (Rook compares them as text)
+    bucketLifecycle: |
+      {"Rules": [
+        {"ID": "inputs", "Status": "Enabled", "Prefix": "inputs/", "Expiration": {"Days": 7}},
+        {"ID": "job-logs", "Status": "Enabled", "Prefix": "job-logs/", "Expiration": {"Days": 30}}
+      ]}

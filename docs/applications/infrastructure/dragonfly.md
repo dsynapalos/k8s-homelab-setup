@@ -171,6 +171,10 @@ kubectl get secret dragonfly-ca-cert -n dragonfly-system
 kubectl get ds -n dragonfly-system
 ```
 
+### First pull of a large image fails for some minutes
+
+The kubelet reports `Digest did not match` and the client logs `expected 206 Partial Content ... got 200 OK`. Dragonfly fetches large layers in pieces, but Harbor's proxy cache ignores Range requests for a layer it does not hold yet ([harbor#23875](https://github.com/goharbor/harbor/issues/23875), open as of 2026-12-25). Harbor stores the layer in the background and a later retry succeeds. Images pushed to Harbor are not affected.
+
 ### Image pulls not going through Dragonfly
 
 ```bash

@@ -14,9 +14,10 @@ metadata:
   name: trader
 spec:
   hard:
-    requests.cpu: "6"
-    requests.memory: 11Gi
-    limits.memory: 16Gi
+    # Room on the nodes decides first; these only stop a runaway submission
+    requests.cpu: "10"
+    requests.memory: 28Gi
+    limits.memory: 40Gi
     requests.nvidia.com/gpu: "1"
     pods: "50"
 ---
@@ -33,6 +34,8 @@ spec:
       memory: 64Mi
     default:
       memory: 256Mi
+    max:
+      memory: 6Gi
 ---
 # How many tasks run at once, across all submitted jobs. The rest queue.
 apiVersion: v1
@@ -40,8 +43,9 @@ kind: ConfigMap
 metadata:
   name: job-slots
 data:
-  cpu: "4"
+  cpu: "8"
   gpu: "1"
+  build: "1"
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

@@ -187,6 +187,7 @@ Full variable reference: [`docs/infrastructure/configuration.md`](docs/infrastru
 │   └── skills/                      ← Agent skills (auto-loaded by description match)
 │       ├── onboard-project/         ← Research external projects before implementing
 │       └── render-drawio-diagram/   ← Creates/edits draw.io diagrams stored as self-contained SVGs
+├── tests/                           ← Unit tests of code shipped in manifests (`python3 tests/test_*.py`)
 ├── library/                         ← Custom Ansible modules + scripts
 ├── artifacts/                       ← Ansible Runner output (auto-cleaned each run)
 └── docs/                            ← Project documentation (mirrors argocd_applications/)

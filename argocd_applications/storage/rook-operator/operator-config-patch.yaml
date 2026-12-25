@@ -12,3 +12,6 @@ data:
   # networking) no longer live here; they are configured on the ceph-csi-operator
   # OperatorConfig (csi-operator-config-patch.yaml). Its defaults already match
   # the old values: volumeSnapshot snapshotters on, hostNetwork off.
+  # Default is maxObjects,maxSize. bucketLifecycle: the trader bucket deletes old
+  # job inputs and logs itself. Only manifests in this repo create claims.
+  ROOK_OBC_ALLOW_ADDITIONAL_CONFIG_FIELDS: "maxObjects,maxSize,bucketLifecycle"

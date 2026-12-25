@@ -225,19 +225,23 @@
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
   no_log: true
 
-- name: store the pull Secret for trader job pods
+# harbor-pull: job pods (imagePullSecrets). harbor-push: the build-image operation.
+- name: store the registry logins for trader job pods
   kubernetes.core.k8s:
     state: present
     definition:
       apiVersion: v1
       kind: Secret
       metadata:
-        name: harbor-pull
+        name: "harbor-{{ item }}"
         namespace: trader
       type: kubernetes.io/dockerconfigjson
       data:
-        .dockerconfigjson: "{{ {'auths': {'harbor.k8s.local': {'auth': ('robot$trader+pull:' ~ (_trader_robots_data.pull | b64decode)) | b64encode}}} | to_json | b64encode }}"
+        .dockerconfigjson: "{{ {'auths': {'harbor.k8s.local': {'auth': ('robot$trader+' ~ item ~ ':' ~ (_trader_robots_data[item] | b64decode)) | b64encode}}} | to_json | b64encode }}"
     kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  loop:
+    - pull
+    - push
   no_log: true
 
 # ── Dragonfly manager admin (Harbor P2P preheat) ──────────────────────

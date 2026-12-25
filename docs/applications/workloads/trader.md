@@ -12,9 +12,10 @@ Backtest batches and spare GPU trainings compete with live programs for one work
 
 | Part | Where |
 |---|---|
-| Operations `cpu-job`, `gpu-job` (WorkflowTemplates) | `argocd_applications/workloads/trader/operations.yaml` |
+| Operations `cpu-job`, `gpu-job`, `build-image` (WorkflowTemplates) | `argocd_applications/workloads/trader/operations.yaml` |
 | Slots, quota, priority, network policy | `limits.yaml` |
-| Bucket `trader` (300 GB cap) | `bucket.yaml`, StorageClass `rook-ceph-bucket-retain` |
+| Files for a task: input, data cache, scratch | `stage.py` (init container), `work.yaml` (CephFS, 50 GiB) |
+| Bucket `trader` (300 GB cap); deletes `inputs/` after 7 days and `job-logs/` after 30 | `bucket.yaml`, StorageClass `rook-ceph-bucket-retain` |
 | Identities: `trader-api` (client token), `trader-job` (job pods) | `rbac.yaml` |
 | Job logs and `/results` stored in the bucket | `artifact-repository.yaml` |
 | Harbor project `trader`, robots `push` and `pull` | `roles/bootstrap_harbor_secret`, Harbor bootstrap Job |
@@ -23,13 +24,28 @@ The API itself is [Argo Workflows](../infrastructure/argo-workflows.md).
 
 ### Operations
 
-| | `cpu-job` | `gpu-job` |
-|---|---|---|
-| Parameters | `image`, `command`, `tasks` | `image`, `command` |
-| Task size | 1 CPU, 1.5 GiB | 1 CPU, 4 GiB (limit 6 GiB), 1 GPU |
-| At once (`job-slots`) | 4 | 1 |
+| | `cpu-job` | `gpu-job` | `build-image` |
+|---|---|---|---|
+| Parameters | `image`, `command`, `tasks`, `memory-mib`, `input`, `input-path`, `data` | the same without `tasks` and `memory-mib` | `name`, `input` |
+| Task size | 0.75 CPU, limit 1.5 GiB (`memory-mib`, at most 6 GiB), half of it reserved | 0.5 CPU reserved (it starts next to a CPU task), 4 GiB (limit 6 GiB), 1 GPU | 0.5 CPU, 1 GiB (limit 6 GiB) |
+| At once (`job-slots`) | 8, if the nodes have room | 1 | 1 |
 
-Sizes are fixed: a size taken from a parameter would need `podSpecPatch`, which a crafted value could use to change the rest of the pod. To offer another size, add a template. Slot counts are the ConfigMap `job-slots`.
+`memory-mib` is the only size a caller chooses. It reaches `podSpecPatch` through `asInt()` alone, so a crafted value fails instead of changing the pod. CPU tasks reserve half of their memory limit so that more fit; if a node runs short, these low-priority pods are evicted first and retried.
+
+`build-image` runs [kaniko](https://github.com/osscontainertools/kaniko) without privileges and pushes to the Harbor project `trader` with the push robot (Secret `trader/harbor-push`).
+
+### Files of a task
+
+| Path | Content |
+|---|---|
+| `/input` or `input-path` | the `.tgz` named by `input`, unpacked |
+| `/data` (read-only) | bucket files named by `data`, under their keys |
+| `/scratch` | kept between attempts of the same task, on whichever node; removed a week after the last write |
+| `/results` | stored in the bucket when the task ends |
+
+The cache behind `/data` holds up to 12 GB (`CACHE_LIMIT`), longest unused first out. It is on CephFS rather than on each node's disk: `hostPath` would need the namespace's `baseline` pod security lifted.
+
+Tests of `stage.py`: `python3 tests/test_trader_stage.py`.
 
 Jobs run at PriorityClass `batch-low` (-10, never preempts), so platform apps displace them, not the other way round.
 
@@ -59,6 +75,12 @@ kubectl -n trader describe resourcequota trader
 ```
 
 **Tasks stay Pending with "Waiting for ... lock"**: all slots are taken; they start when one frees up.
+
+**The client says "no place on the cluster now" (exit 3)**: wanted. A job that cannot start within seconds is cancelled instead of queued, so the caller runs it elsewhere. The check is in the client; a job submitted by other means queues.
+
+**Tasks stay Pending without a message**: no node has room; `kubectl -n trader get events --field-selector reason=FailedScheduling`.
+
+**`stage: Error`**: preparing the files failed, usually a `data` key that is not in the bucket. `kubectl -n trader logs POD -c stage`.
 
 **`workflows must use workflowTemplateRef`**: the job was not built from an operation. This is the restriction working.
 
