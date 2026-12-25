@@ -1,0 +1,53 @@
+# Jobs only use what the platform apps leave over: the scheduler evicts them
+# first (negative priority) and they never evict anything themselves.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: batch-low
+value: -10
+preemptionPolicy: Never
+description: Batch jobs that give way to every platform app
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: trader
+spec:
+  hard:
+    requests.cpu: "6"
+    requests.memory: 11Gi
+    limits.memory: 16Gi
+    requests.nvidia.com/gpu: "1"
+    pods: "50"
+---
+# Defaults for containers that set nothing
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: trader
+spec:
+  limits:
+  - type: Container
+    defaultRequest:
+      cpu: 10m
+      memory: 64Mi
+    default:
+      memory: 256Mi
+---
+# How many tasks run at once, across all submitted jobs. The rest queue.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: job-slots
+data:
+  cpu: "4"
+  gpu: "1"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-ingress
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress

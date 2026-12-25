@@ -61,8 +61,11 @@ docs/
         ├── oauth2-proxy.md          ← Keycloak login for Hubble, Jaeger, Loki, Thanos Query
         └── argocd-oidc.md           ← ArgoCD SSO via Keycloak (argocd-cm/rbac-cm, client secret wiring)
     └── infrastructure/
+        ├── argo-workflows.md       ← Job API (REST + web UI), token login
         ├── dragonfly.md            ← P2P image distribution, CRI-O proxy, Harbor preheat
         └── harbor.md               ← Container registry, proxy cache, OIDC, image management
+    └── workloads/
+        └── trader.md               ← Job workspace of the trader project: operations, bucket, limits
 ```
 
 ### Key principle: `applications/` mirrors `argocd_applications/`
@@ -82,6 +85,7 @@ The folder layout under `docs/applications/` matches the manifest directory `arg
 | `argocd_applications/security/trust-manager/` | `docs/applications/security/trust-manager.md` |
 | `argocd_applications/infrastructure/harbor/` | `docs/applications/infrastructure/harbor.md` |
 | `argocd_applications/infrastructure/dragonfly/` | `docs/applications/infrastructure/dragonfly.md` |
+| `argocd_applications/workloads/trader/` | `docs/applications/workloads/trader.md` |
 
 ---
 
@@ -201,6 +205,8 @@ One doc per deployed application. Each follows the same internal structure (see 
 
 | Document | Purpose |
 |---|---|
+| [argo-workflows.md](applications/infrastructure/argo-workflows.md) | Job API: predefined operations started over REST with a token. |
+| [trader.md](applications/workloads/trader.md) | Trader workspace: CPU and GPU job operations, bucket, Harbor project, limits. |
 | [dragonfly.md](applications/infrastructure/dragonfly.md) | P2P image distribution. CRI-O registry mirror proxy, peer-to-peer layer transfer, Harbor preheat integration. Seed client → Harbor → upstream pull chain. |
 | [harbor.md](applications/infrastructure/harbor.md) | Container registry & proxy cache. Pull-through cache for Docker Hub, Quay.io, registry.k8s.io, and NVCR. Rook-Ceph storage, cert-manager TLS, Keycloak OIDC, Trivy scanning. CRI-O mirror integration. |
 

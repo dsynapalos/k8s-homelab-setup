@@ -57,3 +57,44 @@ parameters:
   objectStoreName: rook-ceph-rgw
   objectStoreNamespace: rook-ceph
 reclaimPolicy: Delete
+---
+# For data that must survive the removal of its claim (deleting the claim
+# leaves the bucket and its objects in place).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: rook-ceph-bucket-retain
+provisioner: rook-ceph.ceph.rook.io/bucket
+parameters:
+  objectStoreName: rook-ceph-rgw
+  objectStoreNamespace: rook-ceph
+reclaimPolicy: Retain
+---
+# S3 from outside the cluster. No Keycloak in front: S3 clients sign every
+# request with their own access key. Clients must use path-style addresses
+# (https://s3.k8s.local/<bucket>), there is no wildcard DNS name.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: s3-ingress
+  namespace: rook-ceph
+  annotations:
+    cert-manager.io/cluster-issuer: homelab-ca-issuer
+    ingress.cilium.io/force-https: "enabled"
+spec:
+  ingressClassName: cilium
+  tls:
+  - hosts:
+    - s3.k8s.local
+    secretName: s3-tls
+  rules:
+  - host: s3.k8s.local
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: rook-ceph-rgw-rook-ceph-rgw
+            port:
+              number: 80

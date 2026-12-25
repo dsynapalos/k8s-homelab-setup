@@ -1,0 +1,16 @@
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: argo-workflows
+spec:
+  clusterSelector:
+    matchLabels:
+      cluster: homelab
+  syncMode: Continuous
+  dependsOn:
+    - keycloak
+  policyRefs:
+    - kind: ConfigMap
+      name: sveltos-app-argo-workflows
+      namespace: projectsveltos
+      deploymentType: Remote

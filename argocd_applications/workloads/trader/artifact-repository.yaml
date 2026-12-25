@@ -1,0 +1,21 @@
+# Job logs go to the bucket, so the API still serves them after the pod is gone.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: artifact-repositories
+  annotations:
+    workflows.argoproj.io/default-artifact-repository: trader-bucket
+data:
+  trader-bucket: |
+    archiveLogs: true
+    s3:
+      endpoint: rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc:80
+      insecure: true
+      bucket: trader
+      keyFormat: "job-logs/{{workflow.creationTimestamp.Y}}-{{workflow.creationTimestamp.m}}/{{workflow.name}}/{{pod.name}}"
+      accessKeySecret:
+        name: trader-bucket
+        key: AWS_ACCESS_KEY_ID
+      secretKeySecret:
+        name: trader-bucket
+        key: AWS_SECRET_ACCESS_KEY

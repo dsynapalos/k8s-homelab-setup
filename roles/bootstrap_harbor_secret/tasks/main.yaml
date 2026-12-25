@@ -178,6 +178,68 @@
             REGISTRY_HTPASSWD: "{{ ('harbor_registry_user:' ~ harbor_registry_bcrypt.stdout) | b64encode }}"
         kubeconfig: /etc/kubernetes/new_cluster_admin.conf
 
+# ── Robot accounts of the private "trader" project ────────────────────
+# Passwords of robot$trader+push (used from outside the cluster) and
+# robot$trader+pull (used by the job pods). Generated once; the Harbor
+# bootstrap Job sets them on the robots. Harbor requires an upper-case letter,
+# a lower-case letter and a digit, hence the fixed prefix.
+- name: create trader namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: trader
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+
+- name: check if trader robot passwords exist
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: trader-robots
+    namespace: harbor
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  register: trader_robots_existing
+  no_log: true
+
+- name: read or generate trader robot passwords
+  ansible.builtin.set_fact:
+    _trader_robots_data: >-
+      {{ trader_robots_existing.resources[0].data
+         if trader_robots_existing.resources | length > 0 else
+         {'push': ('Tr1' ~ lookup('password', '/dev/null length=37 chars=ascii_letters,digits')) | b64encode,
+          'pull': ('Tr1' ~ lookup('password', '/dev/null length=37 chars=ascii_letters,digits')) | b64encode} }}
+  no_log: true
+
+- name: store trader robot passwords
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: trader-robots
+        namespace: harbor
+      type: Opaque
+      data: "{{ _trader_robots_data }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  no_log: true
+
+- name: store the pull Secret for trader job pods
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: harbor-pull
+        namespace: trader
+      type: kubernetes.io/dockerconfigjson
+      data:
+        .dockerconfigjson: "{{ {'auths': {'harbor.k8s.local': {'auth': ('robot$trader+pull:' ~ (_trader_robots_data.pull | b64decode)) | b64encode}}} | to_json | b64encode }}"
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+  no_log: true
+
 # ── Dragonfly manager admin (Harbor P2P preheat) ──────────────────────
 # The Dragonfly manager seeds a "root" console user with the public default
 # password "dragonfly". Harbor's preheat provider needs a Dragonfly personal

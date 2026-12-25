@@ -1,0 +1,10 @@
+# Also created by roles/bootstrap_harbor_secret (it holds the pull Secret).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: trader
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+  annotations:
+    # Holds the only claim on the research bucket: never delete by a sync.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false

@@ -1,0 +1,82 @@
+# Identity the job pods run as
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trader-job
+imagePullSecrets:
+  - name: harbor-pull  # roles/bootstrap_harbor_secret
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: trader-job
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: trader-job
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: trader-job
+subjects:
+  - kind: ServiceAccount
+    name: trader-job
+    namespace: trader
+---
+# Identity of the API client (trader-dev): start, watch and stop jobs built
+# from the operations below. It cannot change the operations, and the
+# controller refuses anything that does not use one (templateReferencing).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trader-api
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: trader-api-token
+  annotations:
+    kubernetes.io/service-account.name: trader-api
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: trader-api
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows", "cronworkflows"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtemplates"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  # Archived logs: the server reads the bucket with the caller's rights
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["trader-bucket"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["artifact-repositories"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: trader-api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: trader-api
+subjects:
+  - kind: ServiceAccount
+    name: trader-api
+    namespace: trader

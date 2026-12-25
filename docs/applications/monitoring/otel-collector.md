@@ -17,7 +17,7 @@ All signals exit the node agent through a single `otlp_grpc/gateway` exporter po
 
 ### Platform Gateway (`otel-collector-cluster`) — platform nodes only
 
-A DaemonSet running only on platform-tainted nodes (`node-role.kubernetes.io/role: platform`) that receives forwarded signals from node agents, runs cluster-scoped receivers, and exports to backends:
+A DaemonSet running only on platform-tainted nodes (`role: platform`) that receives forwarded signals from node agents, runs cluster-scoped receivers, and exports to backends:
 
 **Forwarded signals (from node agents → backends)**:
 - **metrics/forwarded** → Thanos Receive (prometheus_remote_write)
@@ -81,7 +81,7 @@ The two-tier architecture separates concerns: node agents handle local collectio
 
 **Node Agent DaemonSet** (`otel-collector-local`): One pod per node (`otel/opentelemetry-collector-contrib:0.167.0`) in the `monitoring` namespace. Uses `tolerations: [operator: Exists]` to run on all nodes including control-plane and tainted infra/platform nodes. Exposes OTLP gRPC (4317), OTLP HTTP (4318), and internal metrics (8888). It has `priorityClassName: system-node-critical`, so it can displace a movable pod when a node's memory is fully reserved instead of staying Pending.
 
-**Platform Gateway DaemonSet** (`otel-collector-cluster`): Runs only on platform-tainted nodes via `nodeSelector: node-role.kubernetes.io/role: platform` and `tolerations: role=platform:NoSchedule`. Same image. Exposes the same ports. Receives OTLP from node agents and runs cluster-scoped receivers.
+**Platform Gateway DaemonSet** (`otel-collector-cluster`): Runs only on platform-tainted nodes via `nodeSelector: role: platform` and `tolerations: role=platform:NoSchedule`. Same image. Exposes the same ports. Receives OTLP from node agents and runs cluster-scoped receivers.
 
 ### Services
 

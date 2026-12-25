@@ -83,9 +83,9 @@ Three StorageClasses are created for different workload needs:
 ### Object Storage (S3)
 | Property | Value |
 |----------|-------|
-| StorageClass | `rook-ceph-bucket` |
+| StorageClass | `rook-ceph-bucket`; `rook-ceph-bucket-retain` keeps the bucket when its claim is deleted |
 | Object Store | `rook-ceph-rgw` |
-| Protocol | S3-compatible HTTP API (port 80) |
+| Protocol | S3-compatible HTTP API (port 80 in the cluster, `https://s3.k8s.local` from outside, path-style addresses only) |
 | Reclaim | Delete |
 | **Use case** | Thanos metric blocks, backups, artifacts |
 
@@ -98,6 +98,7 @@ Three StorageClasses are created for different workload needs:
 | [Thanos Store](../monitoring/thanos.md) | `rook-ceph-block` | 5Gi | Block metadata cache |
 | [Thanos Compactor](../monitoring/thanos.md) | `rook-ceph-block` | 5Gi | Compaction working directory |
 | [Thanos](../monitoring/thanos.md) | `rook-ceph-bucket` | Dynamic | Long-term metric storage (S3) |
+| [Trader workspace](../workloads/trader.md) | `rook-ceph-bucket-retain` | 300 GB cap | Research data, job logs and results (S3) |
 
 ## Placement
 

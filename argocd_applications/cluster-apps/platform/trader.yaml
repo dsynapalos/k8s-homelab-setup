@@ -1,0 +1,30 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: trader
+  namespace: argocd
+  labels:
+    category: workloads
+spec:
+  project: homelab
+  source:
+    repoURL: "git@gitlab.com:dsynapalos/cluster-setup.git"
+    targetRevision: main
+    path: argocd_applications/workloads/trader
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: trader
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      # No ServerSideApply: with it ArgoCD reported changed WorkflowTemplates as
+      # Synced and never applied them (their spec has no schema to compare by).
+      - CreateNamespace=false
+    retry:  # the operations need the argo-workflows CRDs, synced in parallel
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

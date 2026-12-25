@@ -1,0 +1,77 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows
+  namespace: argocd
+  labels:
+    category: infrastructure
+spec:
+  project: homelab
+  source:
+    repoURL: https://argoproj.github.io/argo-helm
+    chart: argo-workflows
+    targetRevision: 2.0.23  # Argo Workflows v4.1.8
+    helm:
+      releaseName: argo-workflows
+      valuesObject:
+        crds:
+          # The full CRDs need a hook Job that applies them from inside the
+          # cluster; the minimal ones are plain manifests ArgoCD can manage.
+          full: false
+        workflow:
+          rbac:
+            create: false  # each workspace brings its own (workloads/trader)
+        controller:
+          # Only run what a WorkflowTemplate defines; API clients cannot
+          # submit pods of their own design.
+          workflowRestrictions:
+            templateReferencing: Strict
+          resources:
+            requests: {cpu: 10m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          nodeSelector: &platform
+            role: platform
+          tolerations: &tolerations
+            - key: role
+              operator: Equal
+              value: platform
+              effect: NoSchedule
+        executor:
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+        server:
+          # Every request carries the bearer token of a ServiceAccount and has
+          # exactly its rights; the web UI's login page takes the same token.
+          authModes: [client]
+          resources:
+            requests: {cpu: 10m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          nodeSelector: *platform
+          tolerations: *tolerations
+          ingress:
+            enabled: true
+            ingressClassName: cilium
+            annotations:
+              cert-manager.io/cluster-issuer: homelab-ca-issuer
+              ingress.cilium.io/force-https: "enabled"
+            hosts: [workflows.k8s.local]
+            tls:
+              - secretName: argo-workflows-tls
+                hosts: [workflows.k8s.local]
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-workflows
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

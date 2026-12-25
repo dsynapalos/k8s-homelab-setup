@@ -122,6 +122,10 @@ Configured by the bootstrap Job on first deploy:
 
 Each proxy cache project has a 90-day retention policy: tags that haven't been pulled in 90 days are eligible for deletion. The bootstrap Job updates the default retention policy (which Harbor creates automatically for proxy cache projects with a 7-day default) to 90 days.
 
+### Private `trader` Project
+
+Copies of the trader project's images; the originals are on GitLab. Private, 20 GB quota, scanned on push, no retention policy (untagged images still go in the weekly garbage collection). Two robot accounts: `robot$trader+push` for the workstation and `robot$trader+pull` for job pods (Secret `trader/harbor-pull`). Passwords are generated into `harbor/trader-robots` by `bootstrap_harbor_secret`; the bootstrap Job sets them on every run. See [Trader workspace](../workloads/trader.md).
+
 ### CRI-O Registry Mirrors
 
 When `ENABLE_DRAGONFLY=true`, the `distribute_pki` Ansible role configures CRI-O on all nodes to use Harbor (through the local Dragonfly proxy `127.0.0.1:4001`) as a mirror for all upstream registries. This is configured at `/etc/containers/registries.conf.d/harbor-mirror.conf` and catches any images not explicitly rewritten in manifests (e.g., kubeadm system images). With `ENABLE_DRAGONFLY=false` the file is removed and only images whose manifests reference `harbor.k8s.local/...` go through Harbor.

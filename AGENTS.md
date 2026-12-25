@@ -179,7 +179,8 @@ Full variable reference: [`docs/infrastructure/configuration.md`](docs/infrastru
 │   ├── cluster-apps/                ← App-of-app-of-apps hierarchy (infra + platform tiers)
 │   ├── monitoring/                  ← Prometheus, Grafana, Thanos, Alertmanager, OTel, Loki, Jaeger, Matrix, etc.
 │   ├── security/                    ← cert-manager, trust-manager, Keycloak, ArgoCD OIDC
-│   ├── infrastructure/              ← Harbor container registry, Dragonfly P2P cache
+│   ├── infrastructure/              ← Harbor container registry, Dragonfly P2P cache (Argo Workflows: chart only, values in cluster-apps)
+│   ├── workloads/                   ← Workspaces of other projects (trader)
 │   └── storage/                     ← CloudNativePG, Rook operator + cluster
 ├── sveltos_profiles/                ← Sveltos ClusterProfile manifests
 ├── .agents/
@@ -212,7 +213,7 @@ Two files — described fully in [`docs/infrastructure/architecture.md`](docs/in
 | Folders | ArgoCD category | `monitoring/`, `storage/` |
 | Roles | snake_case | `bootstrap_cillium`, `setup_cluster_master` |
 | Docs | same structure as `argocd_applications/` | `docs/applications/monitoring/thanos.md` |
-| Node labels | inventory `labels:` dict → K8s node labels | `node-role.kubernetes.io/role: platform` |
+| Node labels | inventory `labels:` dict → K8s node labels | `role: platform` |
 | Node taints | inventory `taints:` list → K8s node taints | `role=infra:NoSchedule` |
 
 ---

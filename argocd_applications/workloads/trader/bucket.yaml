@@ -1,0 +1,13 @@
+# Research data, models and job logs. Rook writes the access keys to Secret
+# trader-bucket and the address to ConfigMap trader-bucket.
+apiVersion: objectbucket.io/v1alpha1
+kind: ObjectBucketClaim
+metadata:
+  name: trader-bucket
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  bucketName: trader
+  storageClassName: rook-ceph-bucket-retain
+  additionalConfig:
+    maxSize: 300G

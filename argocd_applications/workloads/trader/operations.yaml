@@ -1,0 +1,202 @@
+# The operations offered through the job API (docs/applications/workloads/trader.md).
+# Sizes are fixed on purpose: they decide what fits beside the platform apps,
+# and a size taken from a parameter would need podSpecPatch, which a crafted
+# value could use to change anything else in the pod.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: cpu-job
+  annotations:
+    workflows.argoproj.io/description: Runs a command as one or more parallel tasks of 1 core and 1.5 GiB
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  entrypoint: main
+  serviceAccountName: trader-job
+  priorityClassName: batch-low
+  activeDeadlineSeconds: 21600
+  ttlStrategy:
+    secondsAfterCompletion: 604800  # status and log links for 7 days
+  podGC:
+    strategy: OnWorkflowCompletion
+    deleteDelayDuration: 600s
+  tolerations:
+  - key: role
+    operator: Equal
+    value: platform
+    effect: NoSchedule
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: role
+            operator: In
+            values: [platform]
+      # Leave the GPU node's two cores to gpu-job while there is room elsewhere
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+          - key: compute
+            operator: NotIn
+            values: [cuda]
+  arguments:
+    parameters:
+    - name: image
+    - name: command
+    - name: tasks
+      value: "1"
+  templates:
+  - name: main
+    steps:
+    - - name: task
+        template: task
+        arguments:
+          parameters:
+          - name: index
+            value: "{{item}}"
+        withSequence:
+          count: "{{workflow.parameters.tasks}}"
+  - name: task
+    inputs:
+      parameters:
+      - name: index
+    outputs:
+      artifacts:
+      # Whatever the task leaves here is stored and served by the API
+      - name: results
+        path: /results
+        optional: true
+    volumes:
+    - name: results
+      emptyDir:
+        sizeLimit: 5Gi
+    synchronization:
+      semaphores:
+      - configMapKeyRef:
+          name: job-slots
+          key: cpu
+    retryStrategy:
+      limit: 2
+      retryPolicy: OnError  # node trouble or eviction; a failing command is not repeated
+    container:
+      image: "{{workflow.parameters.image}}"
+      command: [sh, -c]
+      args: ["{{workflow.parameters.command}}"]
+      env:
+      - name: TASK_INDEX
+        value: "{{inputs.parameters.index}}"
+      - name: TASK_COUNT
+        value: "{{workflow.parameters.tasks}}"
+      - name: AWS_ENDPOINT_URL
+        value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc
+      - name: AWS_REGION
+        value: us-east-1
+      - name: OMP_NUM_THREADS
+        value: "1"
+      volumeMounts:
+      - name: results
+        mountPath: /results
+      envFrom:  # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME
+      - secretRef:
+          name: trader-bucket
+      - configMapRef:
+          name: trader-bucket
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: "1", memory: 1536Mi}
+        limits: {memory: 1536Mi}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: gpu-job
+  annotations:
+    workflows.argoproj.io/description: Runs a command on the GTX 1060 (6 GB)
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  entrypoint: main
+  serviceAccountName: trader-job
+  priorityClassName: batch-low
+  activeDeadlineSeconds: 43200
+  ttlStrategy:
+    secondsAfterCompletion: 604800  # status and log links for 7 days
+  podGC:
+    strategy: OnWorkflowCompletion
+    deleteDelayDuration: 600s
+  tolerations:
+  - key: role
+    operator: Equal
+    value: platform
+    effect: NoSchedule
+  nodeSelector:
+    compute: cuda
+  podSpecPatch: '{"runtimeClassName":"nvidia"}'
+  arguments:
+    parameters:
+    - name: image
+    - name: command
+  templates:
+  - name: main
+    steps:
+    - - name: task
+        template: task
+        arguments:
+          parameters:
+          - name: index
+            value: "{{item}}"
+        withSequence:
+          count: "1"
+  - name: task
+    inputs:
+      parameters:
+      - name: index
+    outputs:
+      artifacts:
+      # Whatever the task leaves here is stored and served by the API
+      - name: results
+        path: /results
+        optional: true
+    volumes:
+    - name: results
+      emptyDir:
+        sizeLimit: 5Gi
+    synchronization:
+      semaphores:
+      - configMapKeyRef:
+          name: job-slots
+          key: gpu
+    retryStrategy:
+      limit: 2
+      retryPolicy: OnError  # node trouble or eviction; a failing command is not repeated
+    container:
+      image: "{{workflow.parameters.image}}"
+      command: [sh, -c]
+      args: ["{{workflow.parameters.command}}"]
+      env:
+      - name: TASK_INDEX
+        value: "{{inputs.parameters.index}}"
+      - name: TASK_COUNT
+        value: "1"
+      - name: AWS_ENDPOINT_URL
+        value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc
+      - name: AWS_REGION
+        value: us-east-1
+      volumeMounts:
+      - name: results
+        mountPath: /results
+      envFrom:  # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BUCKET_NAME
+      - secretRef:
+          name: trader-bucket
+      - configMapRef:
+          name: trader-bucket
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: "1", memory: 4Gi}
+        limits: {memory: 6Gi, nvidia.com/gpu: "1"}
