@@ -15,5 +15,6 @@ spec:
     bucketLifecycle: |
       {"Rules": [
         {"ID": "inputs", "Status": "Enabled", "Prefix": "inputs/", "Expiration": {"Days": 7}},
-        {"ID": "job-logs", "Status": "Enabled", "Prefix": "job-logs/", "Expiration": {"Days": 30}}
+        {"ID": "job-logs", "Status": "Enabled", "Prefix": "job-logs/", "Expiration": {"Days": 30}},
+        {"ID": "partial", "Status": "Enabled", "Prefix": "partial/", "Expiration": {"Days": 7}}
       ]}

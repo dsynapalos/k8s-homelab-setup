@@ -175,6 +175,10 @@ class Main(unittest.TestCase):
         self.assertEqual((self.root / 'scratch' / 'j' / '3').stat().st_mode & 0o777, 0o777)
         self.assertEqual((self.root / 'input').stat().st_mode & 0o777, 0o777)
 
+    def test_the_tasks_of_a_job_get_a_common_folder_any_user_can_write(self):
+        self.run_stage(FakeBucket())
+        self.assertEqual((self.root / 'scratch' / 'j' / 'shared').stat().st_mode & 0o777, 0o777)
+
     def test_data_goes_to_the_view_of_this_pod(self):
         self.assertEqual(self.run_stage(FakeBucket(tab__a=b'a'), DATA_KEYS='tab/'), 0)
         self.assertEqual((self.root / 'cache' / 'views' / 'p' / 'tab' / 'a').read_bytes(), b'a')

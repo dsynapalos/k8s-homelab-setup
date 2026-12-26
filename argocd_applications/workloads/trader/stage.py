@@ -34,19 +34,19 @@ def encoded(query):
     return '&'.join(f'{urllib.parse.quote(k, safe="")}={urllib.parse.quote(v, safe="")}' for k, v in sorted(query.items()))
 
 
-def signed(method, host, path, query, keys, now):
-    """AWS Signature Version 4 for a request without a body. `path` is already quoted."""
-    stamp, day, empty = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d'), hashlib.sha256(b'').hexdigest()
+def signed(method, host, path, query, keys, now, payload=hashlib.sha256(b'').hexdigest()):
+    """AWS Signature Version 4. `payload` is the hash of the body; `path` is already quoted."""
+    stamp, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
     names = 'host;x-amz-content-sha256;x-amz-date'
-    request = '\n'.join([method, path, encoded(query), f'host:{host}', f'x-amz-content-sha256:{empty}',
-                         f'x-amz-date:{stamp}', '', names, empty])
+    request = '\n'.join([method, path, encoded(query), f'host:{host}', f'x-amz-content-sha256:{payload}',
+                         f'x-amz-date:{stamp}', '', names, payload])
     scope = f'{day}/us-east-1/s3/aws4_request'
     text = '\n'.join(['AWS4-HMAC-SHA256', stamp, scope, hashlib.sha256(request.encode()).hexdigest()])
     key = b'AWS4' + keys[1].encode()
     for part in (day, 'us-east-1', 's3', 'aws4_request'):
         key = hmac.new(key, part.encode(), hashlib.sha256).digest()
     signature = hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
-    return {'x-amz-content-sha256': empty, 'x-amz-date': stamp,
+    return {'x-amz-content-sha256': payload, 'x-amz-date': stamp,
             'Authorization': f'AWS4-HMAC-SHA256 Credential={keys[0]}/{scope},SignedHeaders={names},Signature={signature}'}
 
 
@@ -160,6 +160,10 @@ def copy(source, out):
     return digest.hexdigest()
 
 
+def bucket_of(env):
+    return Bucket(env['AWS_ENDPOINT_URL'], env['BUCKET_NAME'], (env['AWS_ACCESS_KEY_ID'], env['AWS_SECRET_ACCESS_KEY']))
+
+
 class Bucket:
     def __init__(self, url, name, keys):
         self.url, self.name, self.keys = url, name, keys
@@ -183,6 +187,14 @@ class Bucket:
             if page.findtext(f'{ns}IsTruncated') != 'true':
                 return found
 
+    def put(self, key, file):
+        path, host = f'/{self.name}/{urllib.parse.quote(key)}', urllib.parse.urlsplit(self.url).netloc
+        headers = signed('PUT', host, path, {}, self.keys, datetime.now(timezone.utc), 'UNSIGNED-PAYLOAD')
+        with file.open('rb') as body:
+            headers['Content-Length'] = str(os.fstat(body.fileno()).st_size)
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, body, headers, method='PUT'), timeout=300):
+                pass
+
     def fetch(self, key, file):
         with self.open(key) as answer, file.open('wb') as out:
             return copy(answer, out)
@@ -190,15 +202,15 @@ class Bucket:
 
 def main(env, bucket=None):
     root, now = pathlib.Path(env['STAGE_ROOT']), time.time()
-    bucket = bucket or Bucket(env['AWS_ENDPOINT_URL'], env['BUCKET_NAME'],
-                              (env['AWS_ACCESS_KEY_ID'], env['AWS_SECRET_ACCESS_KEY']))
+    bucket = bucket or bucket_of(env)
     try:
         (root / 'input').chmod(0o777)
         if (root / 'scratch').exists():
             tidy(root / 'scratch', now)
-            own = root / 'scratch' / env['JOB'] / env['TASK']
-            own.mkdir(parents=True, exist_ok=True)
-            own.chmod(0o777)
+            for name in (env['TASK'], 'shared'):
+                folder = root / 'scratch' / env['JOB'] / name
+                folder.mkdir(parents=True, exist_ok=True)
+                folder.chmod(0o777)
         if env.get('INPUT_KEY'):
             unpack(bucket, env['INPUT_KEY'], root / 'input')
         if env.get('DATA_KEYS', '').strip():

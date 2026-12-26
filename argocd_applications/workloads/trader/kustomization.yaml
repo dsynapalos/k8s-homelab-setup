@@ -16,5 +16,7 @@ configMapGenerator:
   - name: trader-stage
     files:
       - stage.py
+      - partial.py
+      - next_item.py
     options:
       disableNameSuffixHash: true  # the operations refer to it by name

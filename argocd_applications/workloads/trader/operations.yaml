@@ -119,12 +119,32 @@ spec:
       - {name: input, mountPath: /stage/input}
       - {name: work, mountPath: /stage/cache, subPath: cache}
       - {name: work, mountPath: /stage/scratch, subPath: scratch}
+    sidecars:
+    - name: partial  # finished files of /results, before the task ends
+      image: docker.io/library/python:3.13-alpine
+      command: [python, /code/partial.py]
+      env:
+      - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+      - {name: JOB, value: "{{workflow.name}}"}
+      - {name: TASK, value: "{{inputs.parameters.index}}"}
+      - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
+      envFrom:
+      - secretRef: {name: trader-bucket}
+      - configMapRef: {name: trader-bucket}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}
+      volumeMounts:
+      - {name: code, mountPath: /code}
+      - {name: results, mountPath: /results, readOnly: true}
     container:
       image: "{{workflow.parameters.image}}"
       command: [sh, -c]
       args: ["{{workflow.parameters.command}}"]
       env:
       - {name: TASK_INDEX, value: "{{inputs.parameters.index}}"}
+      - name: TASK_ATTEMPT  # the pod's name can repeat, its uid cannot
+        valueFrom: {fieldRef: {fieldPath: metadata.uid}}
       - {name: TASK_COUNT, value: "{{workflow.parameters.tasks}}"}
       - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
       - {name: AWS_REGION, value: us-east-1}
@@ -137,6 +157,8 @@ spec:
       - {name: input, mountPath: "{{workflow.parameters.input-path}}"}
       - {name: work, mountPath: /data, subPath: "cache/views/{{pod.name}}", readOnly: true}
       - {name: work, mountPath: /scratch, subPath: "scratch/{{workflow.name}}/{{inputs.parameters.index}}"}
+      - {name: work, mountPath: /shared, subPath: "scratch/{{workflow.name}}/shared"}  # all tasks of the job
+      - {name: code, mountPath: /tools}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
@@ -239,12 +261,32 @@ spec:
       - {name: input, mountPath: /stage/input}
       - {name: work, mountPath: /stage/cache, subPath: cache}
       - {name: work, mountPath: /stage/scratch, subPath: scratch}
+    sidecars:
+    - name: partial  # finished files of /results, before the task ends
+      image: docker.io/library/python:3.13-alpine
+      command: [python, /code/partial.py]
+      env:
+      - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+      - {name: JOB, value: "{{workflow.name}}"}
+      - {name: TASK, value: "{{inputs.parameters.index}}"}
+      - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
+      envFrom:
+      - secretRef: {name: trader-bucket}
+      - configMapRef: {name: trader-bucket}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}
+      volumeMounts:
+      - {name: code, mountPath: /code}
+      - {name: results, mountPath: /results, readOnly: true}
     container:
       image: "{{workflow.parameters.image}}"
       command: [sh, -c]
       args: ["{{workflow.parameters.command}}"]
       env:
       - {name: TASK_INDEX, value: "{{inputs.parameters.index}}"}
+      - name: TASK_ATTEMPT  # the pod's name can repeat, its uid cannot
+        valueFrom: {fieldRef: {fieldPath: metadata.uid}}
       - {name: TASK_COUNT, value: "1"}
       - {name: AWS_ENDPOINT_URL, value: http://rook-ceph-rgw-rook-ceph-rgw.rook-ceph.svc}
       - {name: AWS_REGION, value: us-east-1}
@@ -256,6 +298,8 @@ spec:
       - {name: input, mountPath: "{{workflow.parameters.input-path}}"}
       - {name: work, mountPath: /data, subPath: "cache/views/{{pod.name}}", readOnly: true}
       - {name: work, mountPath: /scratch, subPath: "scratch/{{workflow.name}}/{{inputs.parameters.index}}"}
+      - {name: work, mountPath: /shared, subPath: "scratch/{{workflow.name}}/shared"}  # all tasks of the job
+      - {name: code, mountPath: /tools}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
