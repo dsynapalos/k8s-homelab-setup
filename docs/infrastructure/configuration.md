@@ -348,7 +348,7 @@ No version variables — the Helm chart version (`1.11.3`) and all image tags ar
 
 ### Monitoring Stack
 
-`ENABLE_MONITORING=true` deploys Alertmanager, dcgm-exporter (with `ENABLE_CUDA`), Grafana, Jaeger, kube-state-metrics, Loki, Matrix with its bridge, node-exporter, the OTel collectors and Thanos. They reserve about 7 GB of memory over six nodes. Any other value leaves them out. `metrics-server` is always deployed, so `kubectl top` works.
+`ENABLE_MONITORING=true` deploys Alertmanager, dcgm-exporter (with `ENABLE_CUDA`), Grafana, Jaeger, kube-state-metrics, Loki, Matrix with its bridge, node-exporter, the OTel collectors and Thanos. They reserve about 7 GB of memory over six nodes. Any other value leaves them out, except Jaeger with `ENABLE_JAEGER=true`. `metrics-server` is always deployed, so `kubectl top` works.
 
 Without the stack there are no alerts and no history. Harbor's vulnerability reports have nowhere to go, and the Jaeger, Loki and Thanos addresses behind OAuth2 Proxy answer with an error after login.
 

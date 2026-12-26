@@ -16,6 +16,7 @@
       ENABLE_SVELTOS: "{{ lookup('env', 'ENABLE_SVELTOS') }}"
       ENABLE_DRAGONFLY: "{{ lookup('env', 'ENABLE_DRAGONFLY') }}"
       ENABLE_MONITORING: "{{ lookup('env', 'ENABLE_MONITORING') }}"
+      ENABLE_JAEGER: "{{ lookup('env', 'ENABLE_JAEGER') }}"
 
 # Roles test flags both as `== 'true'` and as `| bool`. Those agree for
 # 'true'/'false'/''/'False', but not for 'True'/'yes'/'1' (`| bool` says true,

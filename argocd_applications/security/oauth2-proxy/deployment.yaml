@@ -98,6 +98,9 @@ spec:
         - --http-address=0.0.0.0:4181
         - --redirect-url=https://jaeger.k8s.local/oauth2/callback
         - --upstream=http://jaeger.monitoring.svc.cluster.local:16686
+        # Programs outside the cluster send traces (OTLP over HTTP) without a login
+        - --upstream=http://jaeger.monitoring.svc.cluster.local:4318/v1/traces
+        - --skip-auth-route=POST=^/v1/traces$
         env:
         - name: OAUTH2_PROXY_CLIENT_SECRET
           valueFrom:

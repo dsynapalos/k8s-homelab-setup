@@ -24,7 +24,7 @@ extensions:
             values: /var/jaeger/badger/values
           ephemeral: false
           ttl:
-            spans: 168h
+            spans: 336h  # 14 days
 
 receivers:
   otlp:

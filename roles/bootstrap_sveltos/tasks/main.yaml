@@ -389,7 +389,8 @@
     app_cr_files_filtered: >-
       {{
         app_cr_files_filtered
-        | rejectattr('path', 'search', '/(alertmanager|dcgm-exporter|grafana|jaeger|kube-state-metrics|loki|matrix|matrix-bridge|node-exporter|otel-collector|thanos)[.]yaml$')
+        | rejectattr('path', 'search', '/(alertmanager|dcgm-exporter|grafana|kube-state-metrics|loki|matrix|matrix-bridge|node-exporter|otel-collector|thanos'
+          ~ ('' if lookup('env', 'ENABLE_JAEGER') == 'true' else '|jaeger') ~ ')[.]yaml$')
         | list
       }}
   when: lookup('env', 'ENABLE_MONITORING') != 'true'
@@ -465,7 +466,8 @@
     profile_files_filtered: >-
       {{
         profile_files_filtered
-        | rejectattr('path', 'search', '/(alertmanager|dcgm-exporter|grafana|jaeger|kube-state-metrics|loki|matrix|matrix-bridge|node-exporter|otel-collector|thanos)[.]yaml$')
+        | rejectattr('path', 'search', '/(alertmanager|dcgm-exporter|grafana|kube-state-metrics|loki|matrix|matrix-bridge|node-exporter|otel-collector|thanos'
+          ~ ('' if lookup('env', 'ENABLE_JAEGER') == 'true' else '|jaeger') ~ ')[.]yaml$')
         | list
       }}
   when: lookup('env', 'ENABLE_MONITORING') != 'true'
