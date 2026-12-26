@@ -22,7 +22,11 @@
   ansible.builtin.set_fact:
     tier_excludes:
       cluster-infra: "{{ ['dragonfly.yaml'] if lookup('env', 'ENABLE_DRAGONFLY') != 'true' else [] }}"
-      cluster-platform: "{{ ['dcgm-exporter.yaml'] if lookup('env', 'ENABLE_CUDA') != 'true' else [] }}"
+      cluster-platform: >-
+        {{ (['alertmanager.yaml', 'dcgm-exporter.yaml', 'grafana.yaml', 'jaeger.yaml', 'kube-state-metrics.yaml', 'loki.yaml',
+             'matrix.yaml', 'matrix-bridge.yaml', 'node-exporter.yaml', 'otel-collector.yaml', 'thanos.yaml']
+            if lookup('env', 'ENABLE_MONITORING') != 'true'
+            else ['dcgm-exporter.yaml'] if lookup('env', 'ENABLE_CUDA') != 'true' else []) }}
 
 # ArgoCD directory sources take one glob: "a.yaml" or "{a.yaml,b.yaml}".
 - name: Build tier exclude globs

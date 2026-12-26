@@ -112,6 +112,7 @@ Plays 9–16 target `localhost` for K8s API calls via kubeconfig. Full execution
   - `ENABLE_ISTIO` — Istio Ambient service mesh (+ Istio-compatible Cilium values)
   - `ENABLE_GATEWAY_API` — adds Gateway API (CRDs + Cilium `gatewayAPI`) on top of the always-on Cilium Ingress controller
   - `ENABLE_DRAGONFLY` — Dragonfly P2P image distribution (+ CRI-O registry mirrors)
+  - `ENABLE_MONITORING` — metrics, logs, traces, dashboards, alerts and Matrix (11 apps; `metrics-server` is always deployed)
   - `ENABLE_SVELTOS` — Sveltos orchestration layer (replaces app-of-apps hierarchy)
 - **Pinned versions** (`K8S_VERSION`, `CRIO_VERSION`, `CILIUM_VERSION`, `ISTIO_VERSION`, `CEPH_CSI_VERSION`, `SVELTOS_VERSION`, `GATEWAY_API_VERSION`, `ARGOCD_TARGET_REVISION`, etc.) — never hardcode in roles. Versions of ArgoCD-deployed apps (Loki, Jaeger, Rook, Dragonfly, …) are pinned in their manifests, not in `.env`
 - **Multi-Proxmox**: `PROXMOX_API_HOST_1`/`_2`, `PROXMOX_NODE_1`/`_2` — each host in inventory maps to a cluster via `vm_provision.proxmox_cluster`

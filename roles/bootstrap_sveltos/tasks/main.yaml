@@ -383,6 +383,17 @@
       }}
   when: lookup('env', 'ENABLE_DRAGONFLY') == 'true'
 
+# Not metrics-server: `kubectl top` works without the stack.
+- name: Drop the monitoring Application CRs when disabled
+  ansible.builtin.set_fact:
+    app_cr_files_filtered: >-
+      {{
+        app_cr_files_filtered
+        | rejectattr('path', 'search', '/(alertmanager|dcgm-exporter|grafana|jaeger|kube-state-metrics|loki|matrix|matrix-bridge|node-exporter|otel-collector|thanos)[.]yaml$')
+        | list
+      }}
+  when: lookup('env', 'ENABLE_MONITORING') != 'true'
+
 - name: Create ConfigMaps from Application CRs
   kubernetes.core.k8s:
     state: present
@@ -447,6 +458,17 @@
         (profile_files.files | selectattr('path', 'search', 'dragonfly') | list)
       }}
   when: lookup('env', 'ENABLE_DRAGONFLY') == 'true'
+
+# Not metrics-server: `kubectl top` works without the stack.
+- name: Drop the monitoring ClusterProfiles when disabled
+  ansible.builtin.set_fact:
+    profile_files_filtered: >-
+      {{
+        profile_files_filtered
+        | rejectattr('path', 'search', '/(alertmanager|dcgm-exporter|grafana|jaeger|kube-state-metrics|loki|matrix|matrix-bridge|node-exporter|otel-collector|thanos)[.]yaml$')
+        | list
+      }}
+  when: lookup('env', 'ENABLE_MONITORING') != 'true'
 
 - name: Apply ClusterProfile manifests
   kubernetes.core.k8s:

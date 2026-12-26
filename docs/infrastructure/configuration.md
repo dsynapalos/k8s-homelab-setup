@@ -346,6 +346,23 @@ Deploys [Dragonfly](https://d7y.io/) as a peer-to-peer layer between CRI-O and H
 
 No version variables — the Helm chart version (`1.11.3`) and all image tags are pinned in the ArgoCD Application CR (`argocd_applications/cluster-apps/infra/dragonfly.yaml`).
 
+### Monitoring Stack
+
+`ENABLE_MONITORING=true` deploys Alertmanager, dcgm-exporter (with `ENABLE_CUDA`), Grafana, Jaeger, kube-state-metrics, Loki, Matrix with its bridge, node-exporter, the OTel collectors and Thanos. They reserve about 7 GB of memory over six nodes. Any other value leaves them out. `metrics-server` is always deployed, so `kubectl top` works.
+
+Without the stack there are no alerts and no history. Harbor's vulnerability reports have nowhere to go, and the Jaeger, Loki and Thanos addresses behind OAuth2 Proxy answer with an error after login.
+
+Setting the flag to `false` on a running cluster only stops Ansible from creating the apps. To remove them, run the last three commands for each app (without Sveltos, skip the `clusterprofile` line). The first command keeps the volumes and the Thanos bucket; without it part of the data is deleted. The Matrix database is always deleted.
+
+```bash
+kubectl -n monitoring annotate pvc,obc --all argocd.argoproj.io/sync-options=Delete=false
+kubectl -n argocd patch application <app> --type merge -p '{"metadata":{"finalizers":["resources-finalizer.argocd.argoproj.io"]}}'
+kubectl delete clusterprofile <app> && kubectl -n projectsveltos delete configmap sveltos-app-<app>
+kubectl -n argocd delete application <app> --ignore-not-found
+```
+
+What stays behind: `kubectl -n monitoring get pvc,obc`.
+
 ### What Changes
 
 When `ENABLE_DRAGONFLY=true`:
@@ -578,6 +595,7 @@ Secondary disks for Rook-Ceph OSDs are only attached to infra-role nodes during 
 | GPU passthrough | `ENABLE_CUDA` | `false` | IOMMU + vfio-pci on host, `compute: cuda` label, `GPU_PCI_ADDRESS` |
 | Istio Ambient | `ENABLE_ISTIO` | `false` | `VM_CPU_TYPE=host` |
 | Sveltos | `ENABLE_SVELTOS` | `false` | None (replaces app-of-apps when enabled) |
+| Monitoring | `ENABLE_MONITORING` | `true` | `ENABLE_ROOK` (bucket and PVCs), Harbor, Keycloak |
 | Dragonfly | `ENABLE_DRAGONFLY` | `false` | `ENABLE_ROOK` (Rook-Ceph for PVCs), Harbor, cert-manager |
 | Gateway API | `ENABLE_GATEWAY_API` | `false` | `GATEWAY_API_VERSION`; adds Gateway API on top of the always-on Cilium Ingress controller |
 | API Server HA | `K8S_VIP` + `KUBE_VIP_VERSION` | unset / `1.3.2` | VIP must be outside DHCP range and LB pool |

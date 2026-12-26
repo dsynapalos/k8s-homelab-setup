@@ -119,6 +119,7 @@ The tier Applications are plain directory sources, so every `*.yaml` in `cluster
 | Excluded file | Tier | When |
 |---------------|------|------|
 | `dragonfly.yaml` | `cluster-infra` | `ENABLE_DRAGONFLY != true` |
+| the 11 monitoring apps (not `metrics-server.yaml`) | `cluster-platform` | `ENABLE_MONITORING != true` |
 | `dcgm-exporter.yaml` | `cluster-platform` | `ENABLE_CUDA != true` |
 
 One file renders as `exclude: dragonfly.yaml`, several as `exclude: '{a.yaml,b.yaml}'`. With no exclusions the patch list is empty. Turning a flag off on a running cluster makes the tier prune that Application. The branch-override path applies the same excludes and skips the excluded child CRs. Rook is not feature-flagged here: it is required (`validate_env` enforces `ENABLE_ROOK=true`).
