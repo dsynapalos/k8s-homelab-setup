@@ -153,6 +153,7 @@ Full variable reference: [`docs/infrastructure/configuration.md`](docs/infrastru
 - Platform-tier apps deploy simultaneously after the entire infra tier is Healthy
 - Application health check (Lua script in `argocd-cm`) required for sync waves to block on child apps
 - **Every pod spec must include a taint toleration** matching its target tier (`role=infra:NoSchedule` for infra apps, `role=platform:NoSchedule` for platform apps)
+- **Platform apps prefer nodes without a GPU**: copy the `affinity` block (`compute NotIn cuda`, preferred) from `monitoring/grafana/deployment.yaml`, so the GPU node keeps room for GPU jobs. Not for DaemonSets or GPU workloads
 - DaemonSets that must run on all nodes (CNI, ztunnel, node-exporter, CSI nodeplugin) need `operator: Exists` tolerations for both `role` and `control-plane` taints
 - Upstream apps without authored manifests get tolerations via Kustomize strategic-merge patches or Helm values
 - A web UI without its own Keycloak (OIDC) login goes behind `security/oauth2-proxy`: a container, a Service port and an Ingress there, plus its callback URL in the `oauth2-proxy` client. On a running cluster add the URL in the Keycloak Admin Console too: the `keycloak-client-sync` Job only creates missing clients ([`oauth2-proxy.md`](docs/applications/security/oauth2-proxy.md#adding-a-ui))

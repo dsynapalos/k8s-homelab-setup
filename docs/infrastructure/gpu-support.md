@@ -174,6 +174,10 @@ kubectl delete pod gpu-stress
 | [DCGM Exporter](../applications/monitoring/dcgm-exporter.md) | GPU metric collection |
 | [Prometheus alert rules](../applications/monitoring/prometheus.md) | `GPUHighTemperature` alert at 60°C |
 
+## Who Runs on the GPU Node
+
+The GPU node carries the same `role=platform` taint as the other platform node, so platform apps may run there. They carry a preferred node affinity (`compute NotIn cuda`) and go elsewhere while another platform node has room. Preferred means they still start on the GPU node when the other one is down or full, and Kubernetes does not move them back by itself: once there is room, restart them (`kubectl -n monitoring delete pod <name>`). A `gpu-job` needs about 4.2 GiB unreserved on this node.
+
 ## Troubleshooting
 
 ```bash

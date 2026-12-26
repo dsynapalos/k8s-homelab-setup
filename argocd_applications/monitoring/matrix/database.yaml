@@ -46,6 +46,15 @@ spec:
 
   # Schedule on platform nodes (tolerate role=platform taint).
   affinity:
+    # Leave the GPU node to GPU jobs while another node has room
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - key: compute
+                operator: NotIn
+                values: [cuda]
     tolerations:
     - key: role
       operator: Equal

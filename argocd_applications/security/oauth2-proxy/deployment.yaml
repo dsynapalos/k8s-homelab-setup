@@ -26,6 +26,16 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # Leave the GPU node to GPU jobs while another node has room
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: compute
+                    operator: NotIn
+                    values: [cuda]
       tolerations:
       - key: role
         operator: Equal

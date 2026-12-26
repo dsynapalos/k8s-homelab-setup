@@ -20,6 +20,16 @@ spec:
     spec:
       serviceAccountName: kube-state-metrics
       automountServiceAccountToken: true
+      # Leave the GPU node to GPU jobs while another node has room
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: compute
+                    operator: NotIn
+                    values: [cuda]
       tolerations:
       - key: role
         operator: Equal
