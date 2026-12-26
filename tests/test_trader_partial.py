@@ -80,5 +80,18 @@ class Put(unittest.TestCase):
         self.assertEqual(seen['X-amz-content-sha256'], 'UNSIGNED-PAYLOAD')  # S3 docs: allowed instead of a hash of the body
 
 
+class Fullness(unittest.TestCase):
+    def said(self, total, free):
+        # f_frsize is 4 MiB on CephFS; sizes in GB below: 50 GiB are 53.7 GB
+        blocks = os.statvfs_result((4194304, 4194304, total, free, free, 0, 0, 0, 0, 255))
+        with unittest.mock.patch('os.statvfs', return_value=blocks):
+            return partial.fullness('/shared')
+
+    def test_storage_is_mentioned_from_90_percent(self):
+        self.assertEqual(self.said(12800, 1281), '')  # 89.99 %
+        self.assertEqual(self.said(12800, 1280), 'shared storage 90 % full: 48.3 of 53.7 GB used')  # 11520 * 4 MiB
+        self.assertEqual(self.said(12800, 0), 'shared storage 100 % full: 53.7 of 53.7 GB used')
+
+
 if __name__ == '__main__':
     unittest.main()

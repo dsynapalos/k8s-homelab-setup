@@ -11,6 +11,7 @@ resources:
   - rbac.yaml
   - artifact-repository.yaml
   - operations.yaml
+  - scratch-tidy.yaml
 
 configMapGenerator:
   - name: trader-stage
@@ -18,5 +19,6 @@ configMapGenerator:
       - stage.py
       - partial.py
       - next_item.py
+      - tidy.py
     options:
       disableNameSuffixHash: true  # the operations refer to it by name

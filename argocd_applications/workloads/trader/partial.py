@@ -26,8 +26,20 @@ def send(bucket, root, prefix, sent):
             print(f'{path.name}: {error}', file=sys.stderr, flush=True)
 
 
+def fullness(folder):
+    """One line for the job's `status` once the storage shared by all jobs is nearly full."""
+    state = os.statvfs(folder)
+    used = state.f_blocks - state.f_bavail
+    if used < 0.9 * state.f_blocks:
+        return ''
+    gb = state.f_frsize / 1e9
+    return f'shared storage {100 * used // state.f_blocks} % full: {used * gb:.1f} of {state.f_blocks * gb:.1f} GB used'
+
+
 if __name__ == '__main__':
     target, done = stage.bucket_of(os.environ), {}
     while True:
         time.sleep(60)
+        if notice := fullness('/shared'):
+            print(notice, flush=True)
         send(target, pathlib.Path('/results'), f"partial/{os.environ['JOB']}/{os.environ['TASK']}", done)

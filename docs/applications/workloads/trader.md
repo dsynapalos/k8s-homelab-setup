@@ -15,6 +15,7 @@ Backtest batches and spare GPU trainings compete with live programs for one work
 | Operations `cpu-job`, `gpu-job`, `build-image` (WorkflowTemplates) | `argocd_applications/workloads/trader/operations.yaml` |
 | Slots, quota, priority, network policy | `limits.yaml` |
 | Files for a task: input, data cache, scratch | `stage.py` (init container), `work.yaml` (CephFS, 50 GiB) |
+| Removes `/scratch` and `/shared` of jobs that are over, every 5 minutes | `scratch-tidy.yaml` (CronJob), `tidy.py` |
 | Bucket `trader` (300 GB cap); deletes `inputs/` and `partial/` after 7 days and `job-logs/` after 30 | `bucket.yaml`, StorageClass `rook-ceph-bucket-retain` |
 | Identities: `trader-api` (client token), `trader-job` (job pods) | `rbac.yaml` |
 | Job logs and `/results` stored in the bucket | `artifact-repository.yaml` |
@@ -40,14 +41,18 @@ The API itself is [Argo Workflows](../infrastructure/argo-workflows.md).
 |---|---|
 | `/input` or `input-path` | the `.tgz` named by `input`, unpacked |
 | `/data` (read-only) | bucket files named by `data`, under their keys |
-| `/scratch` | kept between attempts of the same task, on whichever node; removed a week after the last write |
+| `/scratch` | kept between attempts of the same task, on whichever node; removed within 5 minutes after the job is over or cancelled |
 | `/shared` | one folder for all tasks of the job, kept like `/scratch` |
 | `/results` | stored in the bucket when the task ends; finished files also every minute under `partial/JOB/TASK/` (sidecar `partial.py`; `*.tmp`, `*.part` and `.*` are left out) |
 | `/tools/next_item.py` | `next_item.py N` hands out 0 to N-1 among the tasks, so a fast node does more; claims are hard links in `/shared/items` |
 
 The cache behind `/data` holds up to 12 GB (`CACHE_LIMIT`), longest unused first out. It is on CephFS rather than on each node's disk: `hostPath` would need the namespace's `baseline` pod security lifted.
 
-Tests: `python3 tests/test_trader_stage.py`, `test_trader_partial.py`, `test_trader_next_item.py`.
+The cache, `/scratch` and `/shared` of all jobs together have 50 GiB. From 90 % on the sidecar logs a notice each minute, which the client's `status` shows.
+
+`/results` is packed and uploaded by Argo's helper container `wait` after the command has ended. With its default of 4 upload threads that took 1.1 GiB of memory for 1.5 GB of files and 2.4 GiB for 4.6 GB. The job templates set 1 thread (`ARTIFACT_S3_UPLOAD_THREADS`): 56 MiB for 4.6 GB, 86 s instead of 75 s, with a limit of 512 MiB. When the helper is killed (`wait: OOMKilled`), the whole task is repeated although its command succeeded.
+
+Tests: `python3 tests/test_trader_stage.py`, `test_trader_partial.py`, `test_trader_next_item.py`, `test_trader_tidy.py`.
 
 Jobs run at PriorityClass `batch-low` (-10, never preempts), so platform apps displace them, not the other way round.
 

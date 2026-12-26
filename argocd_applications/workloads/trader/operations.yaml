@@ -89,10 +89,15 @@ spec:
       retryPolicy: OnError  # node trouble or eviction; a failing command is not repeated
     # Request = limit. Reserving half let six 1700 MiB tasks onto k8s-node-4,
     # which ran out of memory and hung (2026-12-25): never overcommit here.
+    # wait: Argo's helper that packs and uploads /results. With its default of 4
+    # threads it needs about half the results' size in memory; when it is killed,
+    # the finished task is repeated (2026-12-26). With 1 thread: 56 MiB for 4.6 GB.
     podSpecPatch: |
       {"containers": [{"name": "main", "resources": {
         "requests": {"memory": "{{=asInt(workflow.parameters['memory-mib'])}}Mi"},
-        "limits": {"memory": "{{=asInt(workflow.parameters['memory-mib'])}}Mi"}}}]}
+        "limits": {"memory": "{{=asInt(workflow.parameters['memory-mib'])}}Mi"}}},
+        {"name": "wait", "env": [{"name": "ARTIFACT_S3_UPLOAD_THREADS", "value": "1"}],
+         "resources": {"limits": {"memory": "512Mi"}}}]}
     initContainers:
     - name: stage  # files for the task: stage.py
       image: docker.io/library/python:3.13-alpine
@@ -137,6 +142,7 @@ spec:
       volumeMounts:
       - {name: code, mountPath: /code}
       - {name: results, mountPath: /results, readOnly: true}
+      - {name: work, mountPath: /shared, subPath: "scratch/{{workflow.name}}/shared", readOnly: true}  # to see how full it is
     container:
       image: "{{workflow.parameters.image}}"
       command: [sh, -c]
@@ -189,7 +195,8 @@ spec:
     effect: NoSchedule
   nodeSelector:
     compute: cuda
-  podSpecPatch: '{"runtimeClassName":"nvidia"}'
+  # wait: Argo's helper that packs and uploads /results, see cpu-job
+  podSpecPatch: '{"runtimeClassName":"nvidia","containers":[{"name":"wait","env":[{"name":"ARTIFACT_S3_UPLOAD_THREADS","value":"1"}],"resources":{"limits":{"memory":"512Mi"}}}]}'
   arguments:
     parameters:
     - name: image
@@ -279,6 +286,7 @@ spec:
       volumeMounts:
       - {name: code, mountPath: /code}
       - {name: results, mountPath: /results, readOnly: true}
+      - {name: work, mountPath: /shared, subPath: "scratch/{{workflow.name}}/shared", readOnly: true}  # to see how full it is
     container:
       image: "{{workflow.parameters.image}}"
       command: [sh, -c]

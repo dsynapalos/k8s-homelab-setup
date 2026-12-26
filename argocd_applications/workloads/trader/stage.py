@@ -3,7 +3,7 @@
 - INPUT_KEY: a .tgz in the bucket, unpacked into /stage/input
 - DATA_KEYS: one key per line ("folder/" takes everything below it), kept in a
   shared cache and linked read-only into this pod's view (/data in the job)
-- removes scratch folders no job has touched for a week
+- removes scratch folders no job has touched for a week (scratch-tidy.yaml normally does so when a job is over)
 
 Standard library only. Tests: tests/test_trader_stage.py
 """

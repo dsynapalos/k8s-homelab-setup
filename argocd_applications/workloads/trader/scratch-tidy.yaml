@@ -1,0 +1,80 @@
+# Removes /scratch and /shared of jobs that are over: tidy.py. A CronJob and
+# not a last step of the job, because cancelled jobs run no last step.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scratch-tidy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scratch-tidy
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scratch-tidy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scratch-tidy
+subjects:
+  - kind: ServiceAccount
+    name: scratch-tidy
+    namespace: trader
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: scratch-tidy
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0  # the next run is the retry
+      activeDeadlineSeconds: 1800
+      template:
+        spec:
+          serviceAccountName: scratch-tidy
+          restartPolicy: Never
+          tolerations:
+          - key: role
+            operator: Equal
+            value: platform
+            effect: NoSchedule
+          affinity:
+            nodeAffinity:
+              # Leave the GPU node to GPU jobs while another node has room
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                preference:
+                  matchExpressions:
+                  - key: compute
+                    operator: NotIn
+                    values: [cuda]
+          containers:
+          - name: tidy
+            image: docker.io/library/python:3.13-alpine
+            command: [python, /code/tidy.py]
+            env:
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            resources:
+              requests: {cpu: 10m, memory: 32Mi}
+              limits: {memory: 128Mi}
+            securityContext:
+              allowPrivilegeEscalation: false
+            volumeMounts:
+            - {name: code, mountPath: /code}
+            - {name: work, mountPath: /work/scratch, subPath: scratch}
+          volumes:
+          - name: code
+            configMap: {name: trader-stage}
+          - name: work
+            persistentVolumeClaim: {claimName: trader-work}
