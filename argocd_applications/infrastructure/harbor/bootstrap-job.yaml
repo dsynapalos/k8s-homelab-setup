@@ -197,12 +197,43 @@ spec:
           echo "Configuring private project 'trader'..."
           HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" -X POST "$HARBOR_API/projects" \
             -H "Content-Type: application/json" \
-            -d '{"project_name":"trader","metadata":{"public":"false","auto_scan":"true"},"storage_limit":21474836480}')
+            -d '{"project_name":"trader","metadata":{"public":"false","auto_scan":"true"},"storage_limit":107374182400}')
           case "$HTTP" in
             201|409) ;;
             *) echo "  ERROR: creating project 'trader' returned HTTP $HTTP"; exit 1 ;;
           esac
           register_scan_webhook "trader"
+
+          # The limit above counts only for a new project: set it every time.
+          PID=$(curl -s -u "$AUTH" "$HARBOR_API/projects/trader" | jq -r '.project_id // empty')
+          [ -n "$PID" ] || { echo "  ERROR: project 'trader' not found"; exit 1; }
+          QUOTA_ID=$(curl -s -u "$AUTH" "$HARBOR_API/quotas?reference=project&reference_id=$PID" | jq -r '.[0].id // empty')
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" -X PUT "$HARBOR_API/quotas/$QUOTA_ID" \
+            -H "Content-Type: application/json" -d '{"hard":{"storage":107374182400}}')
+          [ "$HTTP" = "200" ] || { echo "  ERROR: setting the quota of 'trader' returned HTTP $HTTP"; exit 1; }
+          echo "  Quota: 100 GiB."
+
+          # Tags of what the trader project keeps cannot be pushed again or
+          # deleted. Not research*, nor other images built by jobs: those tags
+          # may be reused. This is the project's only rule: change it here.
+          RULE=$(jq -n '{disabled: false, action: "immutable", template: "immutable_template", priority: 0,
+            tag_selectors: [{kind: "doublestar", decoration: "matches", pattern: "**"}],
+            scope_selectors: {repository: [{kind: "doublestar", decoration: "repoMatches", pattern:
+              "{day-trader,day-trader-live,day-trader-decider,day-trader-seed,day-trader-db,charts/**,lib/**,env/**,app/**,trainings/**,networks/**}"}]}}')
+          RULES="$HARBOR_API/projects/$PID/immutabletagrules"
+          RULE_ID=$(curl -s -u "$AUTH" "$RULES" | jq -r '.[0].id // empty')
+          if [ -n "$RULE_ID" ]; then
+            HTTP=$(echo "$RULE" | jq --argjson id "$RULE_ID" '. + {id: $id}' | \
+              curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" -X PUT "$RULES/$RULE_ID" \
+                -H "Content-Type: application/json" --data-binary @-)
+          else
+            HTTP=$(echo "$RULE" | curl -s -o /dev/null -w "%{http_code}" -u "$AUTH" -X POST "$RULES" \
+              -H "Content-Type: application/json" --data-binary @-)
+          fi
+          case "$HTTP" in
+            200|201) echo "  Immutable tags set." ;;
+            *) echo "  ERROR: setting the immutable tags of 'trader' returned HTTP $HTTP"; exit 1 ;;
+          esac
           setup_robot push '[{"resource":"repository","action":"push"},{"resource":"repository","action":"pull"},{"resource":"repository","action":"list"},{"resource":"artifact","action":"list"},{"resource":"artifact","action":"read"},{"resource":"tag","action":"list"}]' "$TRADER_PUSH_PASSWORD"
           setup_robot pull '[{"resource":"repository","action":"pull"}]' "$TRADER_PULL_PASSWORD"
 

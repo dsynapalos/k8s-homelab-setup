@@ -38,7 +38,7 @@ spec:
             persistentVolumeClaim:
               registry:
                 storageClass: rook-ceph-block
-                size: 50Gi
+                size: 150Gi
               database:
                 storageClass: rook-ceph-block
                 size: 5Gi

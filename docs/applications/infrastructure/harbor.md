@@ -18,7 +18,7 @@ Harbor is a CNCF-graduated container registry that acts as a **pull-through prox
 
 - **Delivery**: ArgoCD Application (infra tier, sync-wave 2) via Helm chart `harbor` from `helm.goharbor.io`
 - **Namespace**: `harbor`
-- **Storage**: All PVCs use `rook-ceph-block` StorageClass (registry 50Gi, database 5Gi, redis 1Gi, jobservice 1Gi, trivy 5Gi)
+- **Storage**: All PVCs use `rook-ceph-block` StorageClass (registry 150Gi, database 5Gi, redis 1Gi, jobservice 1Gi, trivy 5Gi)
 - **TLS**: Ingress with `cert-manager.io/cluster-issuer: homelab-ca-issuer` annotation
 - **FQDN**: `harbor.k8s.local`
 - **Internal TLS**: Disabled (single-replica homelab, ingress handles TLS termination)
@@ -124,7 +124,7 @@ Each proxy cache project has a 90-day retention policy: tags that haven't been p
 
 ### Private `trader` Project
 
-Copies of the trader project's images; the originals are on GitLab. Private, 20 GB quota, scanned on push, no retention policy (untagged images still go in the weekly garbage collection). Two robot accounts: `robot$trader+push` for the workstation and `robot$trader+pull` for job pods (Secret `trader/harbor-pull`). Passwords are generated into `harbor/trader-robots` by `bootstrap_harbor_secret`; the bootstrap Job sets them on every run. See [Trader workspace](../workloads/trader.md).
+Copies of the trader project's images; the originals are on GitLab. Private, 100 GiB quota, scanned on push, no retention policy (untagged images still go in the weekly garbage collection). Tags of `day-trader`, `day-trader-live`, `day-trader-decider`, `day-trader-seed`, `day-trader-db`, `charts/**`, `lib/**`, `env/**`, `app/**`, `trainings/**` and `networks/**` are immutable: pushing one again or deleting it is refused (HTTP 412). `research`, `research-torch` and other images built by jobs may reuse their tags. Quota and rule are set by the bootstrap Job on every run. Two robot accounts: `robot$trader+push` for the workstation and `robot$trader+pull` for job pods (Secret `trader/harbor-pull`). Passwords are generated into `harbor/trader-robots` by `bootstrap_harbor_secret`; the bootstrap Job sets them on every run. See [Trader workspace](../workloads/trader.md).
 
 ### CRI-O Registry Mirrors
 
