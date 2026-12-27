@@ -219,7 +219,7 @@ spec:
           RULE=$(jq -n '{disabled: false, action: "immutable", template: "immutable_template", priority: 0,
             tag_selectors: [{kind: "doublestar", decoration: "matches", pattern: "**"}],
             scope_selectors: {repository: [{kind: "doublestar", decoration: "repoMatches", pattern:
-              "{day-trader,day-trader-live,day-trader-decider,day-trader-seed,day-trader-db,charts/**,lib/**,env/**,app/**,trainings/**,networks/**}"}]}}')
+              "{day-trader,day-trader-live,day-trader-decider,day-trader-executor,day-trader-seed,day-trader-db,agents/**,charts/**,lib/**,env/**,app/**,trainings/**,networks/**}"}]}}')
           RULES="$HARBOR_API/projects/$PID/immutabletagrules"
           RULE_ID=$(curl -s -u "$AUTH" "$RULES" | jq -r '.[0].id // empty')
           if [ -n "$RULE_ID" ]; then
