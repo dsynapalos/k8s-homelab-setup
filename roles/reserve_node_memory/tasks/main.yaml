@@ -1,0 +1,38 @@
+---
+# Keep 1 GiB of every node's memory for the system (kubelet, CRI-O, SSH), so a
+# full node ends one pod instead of hanging. Runs on k8s-control-1 only and
+# delegates to one node after the other. Pods keep running.
+- name: Read the cluster's kubelet configuration
+  kubernetes.core.k8s_info:
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+    api_version: v1
+    kind: ConfigMap
+    name: kubelet-config
+    namespace: kube-system
+  register: kubelet_config_map
+  delegate_to: localhost
+  become: false
+
+- name: Set the memory reserve in the cluster's kubelet configuration
+  kubernetes.core.k8s:
+    kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: kubelet-config
+        namespace: kube-system
+      data:
+        kubelet: "{{ kubelet_current | combine({'systemReserved': {'memory': '1Gi'}}) | to_nice_yaml }}"
+  vars:
+    kubelet_current: "{{ kubelet_config_map.resources[0].data.kubelet | from_yaml }}"
+  when: (kubelet_current.systemReserved | default({})).memory | default('') != '1Gi'
+  delegate_to: localhost
+  become: false
+
+- name: Apply the memory reserve, one node at a time
+  ansible.builtin.include_tasks: apply_node.yaml
+  loop: "{{ groups['k8s'] }}"
+  loop_control:
+    loop_var: reserve_host

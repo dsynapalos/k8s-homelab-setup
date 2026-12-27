@@ -66,6 +66,9 @@ The automation is organized into Ansible roles, each responsible for one concern
 | `setup_os` | k8s nodes | Disables swap, installs CRI-O + kubeadm, configures firewall |
 | `setup_cluster_master` | k8s-control | Optionally deploys kube-vip static pod for API server HA (with per-node kubeconfig selection), runs kubeadm init on the primary control plane with `--control-plane-endpoint`, `--upload-certs`, `--ignore-preflight-errors=NumCPU`, joins secondary control planes, fetches kubeconfig to localhost, applies node labels and taints |
 | `setup_cluster_node` | k8s-nodes | Joins workers to cluster with `--ignore-preflight-errors=NumCPU`, applies and enforces declarative node labels and taints |
+| `reserve_node_memory` | k8s-control-1, delegates to every node | Keeps 1 GiB per node for the system (`systemReserved` in the `kubelet-config` ConfigMap), applied one node at a time with a kubelet restart; pods keep running |
+
+**Memory reserve**: without it Kubernetes gives pods all but 100 MiB of a node, and a full node can hang instead of ending one pod. Before raising the reserve on a running cluster, check that the pods' requests on each node still fit: a restarting kubelet may refuse pods that no longer do.
 
 **Kubeconfig handling**: `kubeadm init` generates `/etc/kubernetes/admin.conf` on the primary control plane. The role fetches this file to localhost as `/etc/kubernetes/new_cluster_admin.conf` (directory owned by the user running the playbook), then copies it to `~/.kube/config` with mode `0600`; a different existing `~/.kube/config` is kept as a timestamped backup next to it. Every role passes `/etc/kubernetes/new_cluster_admin.conf` explicitly (`kubeconfig:` / `kubectl --kubeconfig`), so automation never depends on the current context of `~/.kube/config`.
 
@@ -138,7 +141,7 @@ The main playbook runs these 16 plays in sequence. Each play targets a specific 
  5. k8s-control-1    →  setup_pki
  6. k8s (all nodes)  →  distribute_pki
  7. k8s (all nodes)  →  bootstrap_cillium
- 8. k8s-control      →  bootstrap_istio_ambient
+ 8. k8s-control      →  reserve_node_memory (once) + bootstrap_istio_ambient
  9. localhost         →  bootstrap_nvidia_device_plugin
 10. localhost         →  bootstrap_argocd
 11. localhost         →  bootstrap_sveltos

@@ -56,6 +56,15 @@ Enabled on HTTP (no SSL) for local access:
 kubectl port-forward -n rook-ceph svc/rook-ceph-mgr-dashboard 8443:8443
 ```
 
+### Full Disks and Freed Space
+
+Each OSD disk is 2-3 % larger than the Proxmox thin pool behind it, and a full thin pool pauses the whole VM. Two settings in `cluster.yaml` prevent that:
+
+- **`fullRatio: 0.90`** (warning at 0.85, no backfill above 0.87): Ceph refuses writes before the pool is full.
+- **`cephConfig.osd.bdev_enable_discard`**: the OSDs hand freed space back. This needs `discard=on` on the VM disks, which `create_vm.py` sets.
+
+For a disk attached without it (`qm config <vmid>` on the Proxmox host), no VM restart is needed. One disk at a time, with Ceph healthy and every PG deep-scrubbed: set `noout`, scale the OSD deployment to 0, `qm set <vmid> --delete scsiN`, `qm set <vmid> --scsiN <same volume>,discard=on`. Space that was freed earlier is returned by `ceph-bluestore-tool trim`, run in a copy of the OSD pod whose command is `sleep`: `fsck` first, and pass `CEPH_ARGS=--bdev_enable_discard=true`. It took between 30 seconds and 15 minutes. Then scale back to 1 and unset `noout`. The other host serves the data meanwhile, from a single copy.
+
 ## Storage Classes
 
 Three StorageClasses are created for different workload needs:

@@ -85,7 +85,7 @@ Play  4: k8s-nodes     → setup_cluster_node           (includes setup_os)
 Play  5: k8s-control-1 → setup_pki             (primary only: one root CA)
 Play  6: k8s (all)     → distribute_pki
 Play  7: k8s (all)     → bootstrap_cillium
-Play  8: k8s-control   → bootstrap_istio_ambient      (ENABLE_ISTIO)
+Play  8: k8s-control   → reserve_node_memory (once) + bootstrap_istio_ambient (ENABLE_ISTIO)
 Play  9: localhost      → bootstrap_nvidia_device_plugin (ENABLE_CUDA)
 Play 10: localhost      → bootstrap_argocd
 Play 11: localhost      → bootstrap_sveltos            (ENABLE_SVELTOS)

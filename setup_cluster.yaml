@@ -55,11 +55,14 @@
   roles:
     - bootstrap_cillium
 
-- name: setup istio ambient service mesh
+- name: reserve memory for the system and setup istio ambient service mesh
   hosts: k8s-control
   gather_facts: false
   become: true
   roles:
+    # After the CNI: it waits for each node to be Ready
+    - role: reserve_node_memory
+      when: inventory_hostname == 'k8s-control-1'
     - bootstrap_istio_ambient
 
 - name: setup nvidia device plugin

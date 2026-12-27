@@ -269,7 +269,8 @@ def main():
     # These appear as /dev/sdb, /dev/sdc, etc. inside the VM
     for idx, disk_spec in enumerate(secondary_disks, start=1):
         # disk_spec format: "storage:size" e.g., "vm-storage:256"
-        params[f"scsi{idx}"] = disk_spec
+        # discard=on: Ceph hands freed space back to the thin pool (see scsi0)
+        params[f"scsi{idx}"] = f"{disk_spec},discard=on"
         logging.info(f"Attaching secondary disk scsi{idx}: {disk_spec}")
 
     # If an ISO is provided, attach it as cdrom and set boot order to prefer the installed disk

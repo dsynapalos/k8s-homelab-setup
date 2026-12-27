@@ -45,6 +45,11 @@
             effect: NoSchedule
       addonController:
         tolerations: *infra-toleration
+        # Uses about 100 MiB here; the chart reserves 512
+        controller:
+          resources:
+            requests:
+              memory: 256Mi
         driftDetectionManagerPatchConfigMap:
           data:
             patch: |

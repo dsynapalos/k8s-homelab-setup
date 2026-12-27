@@ -49,6 +49,11 @@ spec:
   # that has pulled a few upgrades trips the warning with room to spare.
   # Warn only once image GC no longer keeps up (critical stays at 5%).
   cephConfig:
+    # Freed space goes back to the Proxmox thin pools (needs discard=on on the
+    # VM disks, see roles/provision_infra/files/create_vm.py)
+    osd:
+      bdev_enable_discard: "true"
+      bdev_async_discard_threads: "1"
     mon:
       mon_data_avail_warn: "10"
 
@@ -94,6 +99,11 @@ spec:
   
   # Automatic device discovery - placement affinity restricts to role=infra nodes
   storage:
+    # Each OSD disk is 2-3 % larger than the thin pool behind it, and a full
+    # pool pauses the whole VM: Ceph must refuse writes before that.
+    nearFullRatio: 0.85
+    backfillFullRatio: 0.87
+    fullRatio: 0.90
     useAllNodes: true
     useAllDevices: false
     deviceFilter: "^sd[b-z]"  # Auto-discover sdb, sdc, sdd, etc. (excludes sda OS disk)

@@ -1,0 +1,38 @@
+---
+- name: Read the kubelet configuration of {{ reserve_host }}
+  ansible.builtin.slurp:
+    src: /var/lib/kubelet/config.yaml
+  register: reserve_node_config
+  delegate_to: "{{ reserve_host }}"
+
+- name: Reserve memory on {{ reserve_host }}
+  when: ((reserve_node_config.content | b64decode | from_yaml).systemReserved | default({})).memory | default('') != '1Gi'
+  block:
+    - name: Fetch the new kubelet configuration on {{ reserve_host }}
+      ansible.builtin.command:
+        cmd: kubeadm upgrade node phase kubelet-config
+      delegate_to: "{{ reserve_host }}"
+
+    - name: Restart the kubelet on {{ reserve_host }}
+      ansible.builtin.systemd:
+        name: kubelet
+        state: restarted
+      delegate_to: "{{ reserve_host }}"
+
+    # At least 1000 MiB between capacity and allocatable: the reserve is live
+    - name: Wait until {{ reserve_host }} is ready with the reserve
+      kubernetes.core.k8s_info:
+        kubeconfig: /etc/kubernetes/new_cluster_admin.conf
+        kind: Node
+        name: "{{ reserve_host }}"
+      register: reserve_node
+      until: >-
+        reserve_node.resources | default([]) | length == 1 and
+        (reserve_node.resources[0].status.capacity.memory | replace('Ki', '') | int)
+        - (reserve_node.resources[0].status.allocatable.memory | replace('Ki', '') | int) > 1024000 and
+        (reserve_node.resources[0].status.conditions
+         | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | first) == 'True'
+      retries: 30
+      delay: 5
+      delegate_to: localhost
+      become: false
